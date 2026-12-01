@@ -1,5 +1,5 @@
 import { getMySqlPool } from './db';
-import { VIAJES_FRESCURA_HORAS } from './fleet-repository';
+import { SQL_VIAJES_VIGENTES } from './fleet-repository';
 import { escapeHtml } from './auth-guard';
 
 export interface ReportVehicle {
@@ -33,7 +33,7 @@ export async function getVehiclesForReport(
   if (pool) {
     try {
       let sql = `SELECT nro_viaje, placa, conductor, telefono, cliente, origen, destino, semaforo_eta, porcentaje_ruta, velocidad_kmh, ubicacion, ultimo_evento 
-                 FROM viajes WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
+                 FROM viajes WHERE ${SQL_VIAJES_VIGENTES}`;
       const params: any[] = [];
 
       if (filtroSemaforo !== 'TODOS') {
@@ -458,7 +458,7 @@ export async function getVehiclesPaginatedDirect(
 
   if (pool) {
     try {
-      let whereClause = ` WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
+      let whereClause = ` WHERE ${SQL_VIAJES_VIGENTES}`;
       const params: any[] = [];
 
       if (filtroSemaforo !== 'TODOS') {

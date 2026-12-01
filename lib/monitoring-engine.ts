@@ -210,7 +210,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     const placa = String(a.license_plate || a.vehiclePlate || '').toUpperCase().trim();
     const nroViaje = String(a.trip_number || a.tripNumber || 'N/A');
     const conductor = String(a.driver_name || a.driverName || 'Sin conductor');
-    const telefono = String(a.driver_phone || a.driverPhone || a.telephone || '3000000000');
+    const telefono = String(a.driver_phone || a.driverPhone || a.telephone || '').trim();
     const cliente = String(a.company_customer_name || a.customerName || 'General');
     const velocidad = Number(a.speed || 0);
     const ubicacion = String(a.address || a.current_address_location || 'En ruta');
@@ -255,7 +255,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     const placa = String(v.license_plate || v.vehiclePlate || '').toUpperCase().trim();
     const nroViaje = String(v.trip_number || v.tripNumber || 'N/A');
     const conductor = String(v.driver_name || v.driverName || 'Sin conductor');
-    const telefono = String(v.driver_phone || v.driverPhone || v.telephone || '3000000000');
+    const telefono = String(v.driver_phone || v.driverPhone || v.telephone || '').trim();
     const cliente = String(v.company_customer_name || v.customerName || 'General');
     const velocidad = Number(v.speed || 0);
     const ubicacion = String(v.current_address_location || v.currentLocation || 'En ruta');
@@ -325,8 +325,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       `• *Vehículo:* \`${anomalia.placa}\` (Viaje \`${anomalia.nroViaje}\`)\n` +
       `• *Cliente:* ${anomalia.cliente}\n` +
       `• *Conductor:* ${anomalia.conductor}\n` +
-      `• *Teléfono:* \`${anomalia.telefono}\`\n` +
-      `• *Teléfono:* \`${anomalia.telefono}\` (📞 Toca para llamar)\n` +
+      `• *Teléfono:* ${anomalia.telefono ? `\`${anomalia.telefono}\`` : 'Sin teléfono registrado en ControlT'}\n` +
       `• *Velocidad:* *${anomalia.velocidadKmh} km/h*\n` +
       `• *Ubicación:* ${anomalia.ubicacion}\n` +
       `• *Detalle:* _${anomalia.descripcion}_\n\n` +
