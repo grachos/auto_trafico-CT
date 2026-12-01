@@ -6,6 +6,7 @@
 
 import { decryptPassword } from './mcp-crypto';
 import { getMcpCredentials, markMcpUserRequiresReauth } from './mcp-db';
+import { reclamarAtencionAlarma, finalizarAtencionAlarma } from './db';
 
 interface CachedTokenState {
   token: string | null;
@@ -406,6 +407,24 @@ export class ControlTApiClient {
       timeZone: '-05:00',
     };
 
+    // Idempotencia: impedir que la misma alarma se atienda dos veces en paralelo
+    // desde distintos canales (piloto automático, web, chat, Telegram, MCP).
+    const alarmKey = alarmId !== undefined && alarmId !== null ? String(alarmId) : '';
+    const reclamo = await reclamarAtencionAlarma(alarmKey, operationalUser);
+    if (!reclamo.permitido) {
+      return {
+        success: false,
+        status: 'duplicate',
+        duplicate: true,
+        estadoPrevio: reclamo.estado,
+        atendidaPor: reclamo.usuario,
+        error: reclamo.estado === 'OK'
+          ? `La alarma ${alarmKey} ya fue atendida${reclamo.usuario ? ` por ${reclamo.usuario}` : ''}.`
+          : `La alarma ${alarmKey} está siendo atendida en este momento${reclamo.usuario ? ` por ${reclamo.usuario}` : ''}.`,
+      };
+    }
+    const claimId = reclamo.claimId;
+
     try {
       const url = `${apiBase}/Alarms/attend/Save/Novelty`;
       let res = await fetch(url, {
@@ -421,7 +440,10 @@ export class ControlTApiClient {
           tokenCache.expiresAt = null;
         }
         headers = await this.getHeaders(params.username);
-        if (!headers) return null;
+        if (!headers) {
+          await finalizarAtencionAlarma(alarmKey, claimId, false);
+          return null;
+        }
         res = await fetch(url, {
           method: 'POST',
           headers,
@@ -429,9 +451,23 @@ export class ControlTApiClient {
         });
       }
 
-      return await res.json();
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        // Normalizar errores HTTP para que todos los canales los traten como fallo
+        await finalizarAtencionAlarma(alarmKey, claimId, false);
+        return {
+          success: false,
+          status: 'error',
+          httpStatus: res.status,
+          error: json?.message || json?.error || `ControlT respondió HTTP ${res.status}`,
+          raw: json,
+        };
+      }
+      await finalizarAtencionAlarma(alarmKey, claimId, isAttendSuccess(json));
+      return json;
     } catch (err: any) {
       console.error('[ControlT] Error en attendAlarm:', err.message);
+      await finalizarAtencionAlarma(alarmKey, claimId, false);
       return null;
     }
   }
@@ -596,4 +632,9 @@ export function isAttendSuccess(resp: any): boolean {
   if (status === 'error' || status === 'fail' || status === 'failed') return false;
   if (resp.error || resp.errors) return false;
   return true;
+}
+
+/** Indica si la respuesta corresponde a un intento duplicado bloqueado por idempotencia. */
+export function isDuplicateAttend(resp: any): boolean {
+  return Boolean(resp && resp.duplicate === true);
 }

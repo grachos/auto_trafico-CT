@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { controltClient } from '../../../lib/controlt-service';
+import { controltClient, isAttendSuccess, isDuplicateAttend } from '../../../lib/controlt-service';
 import { dataStore } from '../../../lib/data-store';
 import {
   registrarAuditoriaDB,
@@ -1025,9 +1025,27 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
           username: opUser,
         });
 
-        isSuccess = Boolean(controltResult?.status === 'success' || controltResult?.success || controltResult);
+        isSuccess = isAttendSuccess(controltResult);
       } catch (err: any) {
         console.error('[MCP Attend] Error en attendAlarm:', err.message);
+      }
+
+      if (isDuplicateAttend(controltResult)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `ACTION_NOT_ALLOWED: ${controltResult.error}\n\n💡 Instrucción de acción: No reintentes; usa consultar_alarmas para ver la cola actualizada.`,
+            },
+          ],
+          structuredContent: {
+            error_code: 'ACTION_NOT_ALLOWED',
+            alarmaId,
+            message: controltResult.error,
+            instruccionSiguienteAccion: 'Consulta las alarmas activas con consultar_alarmas.',
+          },
+        };
       }
 
       // 3. Verificación posterior: Re-consultar para certificar que ya no figura pendiente
@@ -1137,7 +1155,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
           const plate = c.license_plate || c.vehiclePlate || 'N/A';
           const comment = `Vehículo en tránsito normal a ${c.speed || 0} km/h. Ruta sin novedad alguna.`;
 
-          await controltClient.attendAlarm({
+          const resp = await controltClient.attendAlarm({
             idMonitoringOrdersAlarm: aId,
             numberTrip: trip,
             licensePlate: plate,
@@ -1145,6 +1163,8 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
             comment,
             username: opUser,
           });
+          if (isDuplicateAttend(resp)) continue;
+          const ok = isAttendSuccess(resp);
 
           await registrarAuditoriaDB({
             alarmaId: String(aId),
@@ -1154,10 +1174,10 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
             comentario: comment,
             canalOrigen: 'MCP_AGENT',
             usuarioOrigen: opUser,
-            exitoso: true,
+            exitoso: ok,
           });
 
-          atendidas.push({ alarmaId: aId, placa: plate, nroViaje: trip });
+          if (ok) atendidas.push({ alarmaId: aId, placa: plate, nroViaje: trip });
         }
       } catch (err: any) {
         console.error('[MCP Batch] Error en atención de lote:', err.message);

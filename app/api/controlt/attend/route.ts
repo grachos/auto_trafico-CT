@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { dataStore } from '@/lib/data-store';
-import { controltClient, isAttendSuccess } from '@/lib/controlt-service';
+import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
 import { registrarAuditoriaDB } from '@/lib/db';
 import { requireSession } from '@/lib/auth-guard';
 
@@ -17,6 +17,7 @@ export async function POST(request: Request) {
     if (mode === 'BATCH_ON_TIME') {
       const res = dataStore.atenderLoteATiempo(atendidaPor);
       const fallidas: string[] = [];
+      const duplicadas: string[] = [];
 
       // Si está configurada la API en vivo, enviar cada una a ControlT
       if (controltClient.isConfigured()) {
@@ -30,7 +31,8 @@ export async function POST(request: Request) {
               codeNoveltySelected: 'EN_RUTA',
               comment: a.comentarioRegistrado || 'En ruta sin novedad alguna',
             });
-            if (!isAttendSuccess(r)) fallidas.push(a.id);
+            if (isDuplicateAttend(r)) duplicadas.push(a.id);
+            else if (!isAttendSuccess(r)) fallidas.push(a.id);
           } catch (e: any) {
             fallidas.push(a.id);
             console.error(`Error enviando atención de alarma ${a.id} a ControlT en vivo:`, e.message);
@@ -46,6 +48,7 @@ export async function POST(request: Request) {
           : `Se procesaron ${res.total} alarmas; ${fallidas.length} fueron rechazadas por ControlT.`,
         atendidas: res.atendidas,
         fallidas,
+        duplicadas,
       });
     }
 
@@ -78,6 +81,13 @@ export async function POST(request: Request) {
         exitoso = isAttendSuccess(controltResponse);
       } catch (err: any) {
         console.error('Error guardando en ControlT en vivo:', err.message);
+      }
+
+      if (isDuplicateAttend(controltResponse)) {
+        return NextResponse.json(
+          { success: false, duplicate: true, error: (controltResponse as any).error },
+          { status: 409 }
+        );
       }
     }
 

@@ -3,7 +3,7 @@ import { aiService } from './ai-service';
 import { ChatMessage } from '@/types';
 import { getVehiclesPaginatedDirect } from './report-generator';
 import { getConfiguracion, setConfiguracion, getMySqlPool, esUsuarioAdmin, registrarAuditoriaDB } from './db';
-import { controltClient, isAttendSuccess } from './controlt-service';
+import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
 
 export class TrafficAgent {
   /**
@@ -305,6 +305,10 @@ export class TrafficAgent {
                   comment,
                   address,
                 });
+                if (isDuplicateAttend(attendResp)) {
+                  console.info(`[Idempotencia] ${plate} (alarma ${aId}) ya atendida/en proceso por otro canal`);
+                  return;
+                }
                 const ok = isAttendSuccess(attendResp);
 
                 await registrarAuditoriaDB({
