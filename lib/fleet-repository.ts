@@ -5,7 +5,7 @@
  * datos de demostración con datos reales y se perdía entre instancias serverless).
  *
  *  - Viajes:    ControlT en vivo; si no responde, snapshot MySQL `viajes` sincronizado por el cron
- *               (solo filas actualizadas en las últimas VIAJES_FRESCURA_HORAS).
+ *               (solo filas actualizadas en los últimos VIAJES_FRESCURA_MINUTOS).
  *  - Alarmas:   siempre en vivo desde ControlT (la cola de pendientes es la fuente de verdad).
  *  - Historial: tabla `atenciones_auditoria`.
  *  - Acciones:  atención individual y en lote directamente contra ControlT, con auditoría real.
@@ -15,9 +15,10 @@ import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-s
 import { getMySqlPool, registrarAuditoriaDB } from './db';
 import type { Alarma, PrioridadAlarma, ResumenMetricas, SemaforoETA, Viaje } from '@/types';
 
-export const VIAJES_FRESCURA_HORAS = 2;
+/** Un viaje es vigente si el cron (cada 10 min) lo actualizó en los últimos 30 min (3 ciclos de margen). */
+export const VIAJES_FRESCURA_MINUTOS = 30;
 /** Condición SQL para viajes vigentes (actualizados por el cron recientemente). */
-export const SQL_VIAJES_VIGENTES = `actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
+export const SQL_VIAJES_VIGENTES = `actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_MINUTOS} MINUTE)`;
 export const NOVEDAD_EN_RUTA = 'En ruta sin novedad alguna';
 
 export type CanalOrigen = 'WEB_APP' | 'TELEGRAM' | 'MCP_AGENT' | 'PILOTO_AUTOMATICO';
@@ -167,7 +168,7 @@ export async function obtenerViajesMySql(filtroSemaforo: string = 'TODOS'): Prom
   if (!p) return [];
   try {
     const params: any[] = [];
-    let sql = `SELECT * FROM viajes WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
+    let sql = `SELECT * FROM viajes WHERE ${SQL_VIAJES_VIGENTES}`;
     if (filtroSemaforo && filtroSemaforo !== 'TODOS') {
       sql += ' AND semaforo_eta = ?';
       params.push(filtroSemaforo);
