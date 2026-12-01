@@ -584,3 +584,16 @@ export class ControlTApiClient {
 }
 
 export const controltClient = new ControlTApiClient();
+
+/**
+ * Determina si la respuesta de ControlT a /Alarms/attend/Save/Novelty indica éxito.
+ * attendAlarm() devuelve null ante errores de red/autenticación.
+ */
+export function isAttendSuccess(resp: any): boolean {
+  if (!resp) return false;
+  if (resp.success === false || resp.isSuccess === false) return false;
+  const status = String(resp.status ?? '').toLowerCase();
+  if (status === 'error' || status === 'fail' || status === 'failed') return false;
+  if (resp.error || resp.errors) return false;
+  return true;
+}

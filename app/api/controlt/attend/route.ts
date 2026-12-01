@@ -1,21 +1,28 @@
 import { NextResponse } from 'next/server';
 import { dataStore } from '@/lib/data-store';
-import { controltClient } from '@/lib/controlt-service';
+import { controltClient, isAttendSuccess } from '@/lib/controlt-service';
 import { registrarAuditoriaDB } from '@/lib/db';
+import { requireSession } from '@/lib/auth-guard';
 
 export async function POST(request: Request) {
+  const auth = await requireSession();
+  if (auth.response) return auth.response;
+
   try {
     const body = await request.json();
-    const { mode, alarmaId, novedad, comentario, atendidaPor } = body;
+    const { mode, alarmaId, novedad, comentario } = body;
+    // La autoría se toma de la sesión validada, nunca del cuerpo de la petición
+    const atendidaPor = auth.user.usuario;
 
     if (mode === 'BATCH_ON_TIME') {
-      const res = dataStore.atenderLoteATiempo(atendidaPor || 'Agente Web Batch');
+      const res = dataStore.atenderLoteATiempo(atendidaPor);
+      const fallidas: string[] = [];
 
       // Si está configurada la API en vivo, enviar cada una a ControlT
       if (controltClient.isConfigured()) {
         for (const a of res.atendidas) {
           try {
-            await controltClient.attendAlarm({
+            const r = await controltClient.attendAlarm({
               idMonitoringOrdersAlarm: a.id,
               numberTrip: a.nroViaje,
               licensePlate: a.placa,
@@ -23,17 +30,22 @@ export async function POST(request: Request) {
               codeNoveltySelected: 'EN_RUTA',
               comment: a.comentarioRegistrado || 'En ruta sin novedad alguna',
             });
+            if (!isAttendSuccess(r)) fallidas.push(a.id);
           } catch (e: any) {
+            fallidas.push(a.id);
             console.error(`Error enviando atención de alarma ${a.id} a ControlT en vivo:`, e.message);
           }
         }
       }
 
       return NextResponse.json({
-        success: true,
+        success: fallidas.length === 0,
         live: controltClient.isConfigured(),
-        message: `Se atendieron ${res.total} alarmas automáticamente.`,
+        message: fallidas.length === 0
+          ? `Se atendieron ${res.total} alarmas automáticamente.`
+          : `Se procesaron ${res.total} alarmas; ${fallidas.length} fueron rechazadas por ControlT.`,
         atendidas: res.atendidas,
+        fallidas,
       });
     }
 
@@ -50,7 +62,9 @@ export async function POST(request: Request) {
 
     // 2. Si está configurada la API de ControlT, enviar en VIVO a /Alarms/attend/Save/Novelty
     let controltResponse = null;
-    if (controltClient.isConfigured()) {
+    const live = controltClient.isConfigured();
+    let exitoso = !live; // en modo local (sin ControlT) la atención queda solo en el store
+    if (live) {
       try {
         controltResponse = await controltClient.attendAlarm({
           idMonitoringOrdersAlarm: resultado.id,
@@ -61,6 +75,7 @@ export async function POST(request: Request) {
           comment: comentario || resultado.comentarioRegistrado || 'En ruta sin novedad alguna',
           address: resultado.ubicacion || 'En ruta',
         });
+        exitoso = isAttendSuccess(controltResponse);
       } catch (err: any) {
         console.error('Error guardando en ControlT en vivo:', err.message);
       }
@@ -75,13 +90,15 @@ export async function POST(request: Request) {
       comentario: resultado.comentarioRegistrado || comentario,
       canalOrigen: 'WEB_APP',
       usuarioOrigen: atendidaPor,
-      exitoso: true,
+      exitoso,
     });
 
     return NextResponse.json({
-      success: true,
-      live: controltClient.isConfigured(),
-      message: 'Alarma atendida y cerrada exitosamente',
+      success: exitoso,
+      live,
+      message: exitoso
+        ? 'Alarma atendida y cerrada exitosamente'
+        : 'ControlT no confirmó la atención de la alarma. Verifica en la plataforma.',
       alarma: resultado,
       controltResponse,
     });

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { controltClient } from '@/lib/controlt-service';
 import { registrarSesionUsuario, verificarORegistrarUsuarioGlobal } from '@/lib/db';
+import { generarTokenSesion, SESSION_MAX_AGE_SECONDS } from '@/lib/auth-guard';
 
 export async function POST(request: Request) {
   try {
@@ -44,7 +45,7 @@ export async function POST(request: Request) {
     }
 
     // 3. Generar identificador único de sesión
-    const sessionToken = `ct_sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+    const sessionToken = generarTokenSesion();
 
     // 4. Registrar sesión en MySQL
     await registrarSesionUsuario({
@@ -71,14 +72,14 @@ export async function POST(request: Request) {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 7 * 24 * 60 * 60, // 7 días
+      maxAge: SESSION_MAX_AGE_SECONDS, // 7 días (también se valida en servidor)
     });
 
     return response;
   } catch (err: any) {
     console.error('Error en API de Login:', err);
     return NextResponse.json(
-      { success: false, error: `Error del servidor: ${err.message}` },
+      { success: false, error: 'Error interno del servidor. Intenta nuevamente.' },
       { status: 500 }
     );
   }

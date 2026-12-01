@@ -15,6 +15,7 @@ import {
 } from '@/lib/db';
 import { getVehiclesPaginatedDirect, getVehiclesForReport, buildHtmlReport } from '@/lib/report-generator';
 import { controltClient } from '@/lib/controlt-service';
+import { safeEqual, firmarEnlaceReporte } from '@/lib/auth-guard';
 
 function buildPaginationKeyboard(actionTaken?: any) {
   if (actionTaken?.type === 'PAGINATION_AVAILABLE' && actionTaken.pagination) {
@@ -40,7 +41,14 @@ function buildPaginationKeyboard(actionTaken?: any) {
 
     // Fila 2: Ver Tabla Completa en Navegador + Descargar Archivo HTML
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://auto-trafico-ct.vercel.app';
-    const reportUrl = `${appUrl}/api/reportes/tabla?q=${queryEncoded}&semaforo=${semaforo}&velocidad=${velocidad}&minAvance=${minAvance}&maxAvance=${maxAvance}`;
+    const firma = firmarEnlaceReporte({
+      q: p.busqueda || '',
+      semaforo: String(semaforo),
+      velocidad: String(velocidad),
+      minAvance: String(minAvance),
+      maxAvance: String(maxAvance),
+    });
+    const reportUrl = `${appUrl}/api/reportes/tabla?q=${queryEncoded}&semaforo=${semaforo}&velocidad=${velocidad}&minAvance=${minAvance}&maxAvance=${maxAvance}${firma}`;
 
     keyboard.push([
       {
@@ -59,6 +67,13 @@ function buildPaginationKeyboard(actionTaken?: any) {
 }
 
 export async function POST(request: Request) {
+  // Verificar que la petición proviene de Telegram (secret_token configurado en setWebhook)
+  const expectedSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const receivedSecret = request.headers.get('x-telegram-bot-api-secret-token');
+  if (!expectedSecret || !safeEqual(receivedSecret, expectedSecret)) {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
   try {
     const update = await request.json();
 

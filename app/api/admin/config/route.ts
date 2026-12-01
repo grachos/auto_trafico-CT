@@ -1,39 +1,24 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
+import { getSessionUser } from '@/lib/auth-guard';
 import {
-  verificarSesionUsuario,
   getAllConfiguracion,
   setConfiguracion,
   obtenerUltimasAlertasCriticas,
-  esUsuarioAdmin,
 } from '@/lib/db';
 
-async function getUserFromRequest(request: Request): Promise<{ usuario: string | null; isAdmin: boolean }> {
-  const cookieStore = cookies();
-  const sessionToken = cookieStore.get('ct_session_token')?.value;
-
-  let usuario: string | null = null;
-
-  if (sessionToken) {
-    const session = await verificarSesionUsuario('WEB', sessionToken);
-    if (session.autenticado && session.usuario) {
-      usuario = session.usuario;
-    }
-  }
-
-  if (!usuario) {
-    const headerUser = request.headers.get('x-admin-user') || request.headers.get('x-user');
-    if (headerUser) usuario = headerUser.trim();
-  }
-
-  const isAdmin = usuario ? await esUsuarioAdmin(usuario) : false;
-
-  return { usuario, isAdmin };
+async function getUserFromRequest(_request: Request): Promise<{ usuario: string | null; isAdmin: boolean }> {
+  // Identidad exclusivamente desde la cookie de sesión validada (sin headers del cliente)
+  const user = await getSessionUser();
+  if (!user) return { usuario: null, isAdmin: false };
+  return { usuario: user.usuario, isAdmin: user.rol === 'ADMIN' };
 }
 
 export async function GET(request: Request) {
   try {
     const { usuario, isAdmin } = await getUserFromRequest(request);
+    if (!usuario) {
+      return NextResponse.json({ success: false, error: 'No autenticado' }, { status: 401 });
+    }
     const config = await getAllConfiguracion();
     const ultimasAlertas = await obtenerUltimasAlertasCriticas(15);
 
@@ -66,7 +51,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { clave, valor, updates } = body;
 
-    const actualizador = usuario || 'ggomez@elogia.com.co';
+    const actualizador = usuario as string;
 
     if (updates && typeof updates === 'object') {
       for (const [k, v] of Object.entries(updates)) {

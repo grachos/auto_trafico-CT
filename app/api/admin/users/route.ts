@@ -1,31 +1,16 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
+import { getSessionUser } from '@/lib/auth-guard';
 import {
-  verificarSesionUsuario,
   listarUsuariosParaAdmin,
   actualizarEstadoUsuarioPorAdmin,
   actualizarRolUsuarioPorAdmin,
   esUsuarioAdmin,
 } from '@/lib/db';
 
-async function getAdminUserFromRequest(request: Request): Promise<string | null> {
-  const cookieStore = cookies();
-  const sessionToken = cookieStore.get('ct_session_token')?.value;
-
-  if (sessionToken) {
-    const session = await verificarSesionUsuario('WEB', sessionToken);
-    if (session.autenticado && session.usuario) {
-      return session.usuario;
-    }
-  }
-
-  // Soporte para encabezado de administrador en llamadas directas
-  const headerUser = request.headers.get('x-admin-user');
-  if (headerUser) {
-    return headerUser.trim();
-  }
-
-  return null;
+async function getAdminUserFromRequest(_request: Request): Promise<string | null> {
+  // Identidad exclusivamente desde la cookie de sesión validada (sin headers del cliente)
+  const user = await getSessionUser();
+  return user ? user.usuario : null;
 }
 
 export async function GET(request: Request) {

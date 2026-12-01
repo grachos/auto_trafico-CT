@@ -1,5 +1,6 @@
 import { getMySqlPool } from './db';
 import { dataStore } from './data-store';
+import { escapeHtml } from './auth-guard';
 
 export interface ReportVehicle {
   nro_viaje: string;
@@ -147,22 +148,22 @@ export function buildHtmlReport(vehicles: ReportVehicle[], title: string = 'Repo
     return `
       <tr>
         <td class="text-center font-bold text-gray-500">${i + 1}</td>
-        <td><strong class="plate-badge">${v.placa}</strong></td>
-        <td class="font-mono text-xs">${v.nro_viaje}</td>
+        <td><strong class="plate-badge">${escapeHtml(v.placa)}</strong></td>
+        <td class="font-mono text-xs">${escapeHtml(v.nro_viaje)}</td>
         <td>
-          <div class="font-semibold text-gray-900">${v.conductor}</div>
-          ${v.telefono ? `<div class="text-xs text-gray-500">📞 ${v.telefono}</div>` : ''}
+          <div class="font-semibold text-gray-900">${escapeHtml(v.conductor)}</div>
+          ${v.telefono ? `<div class="text-xs text-gray-500">📞 ${escapeHtml(v.telefono)}</div>` : ''}
         </td>
-        <td class="text-xs text-gray-700 font-medium">${v.cliente}</td>
+        <td class="text-xs text-gray-700 font-medium">${escapeHtml(v.cliente)}</td>
         <td class="text-xs text-gray-600">
-          <div><span class="text-gray-400">Orig:</span> ${v.origen || 'N/A'}</div>
-          <div><span class="text-gray-400">Dest:</span> ${v.destino || 'N/A'}</div>
+          <div><span class="text-gray-400">Orig:</span> ${escapeHtml(v.origen || 'N/A')}</div>
+          <div><span class="text-gray-400">Dest:</span> ${escapeHtml(v.destino || 'N/A')}</div>
         </td>
-        <td class="text-xs text-gray-700 max-w-xs">${v.ubicacion || 'En ruta'}</td>
+        <td class="text-xs text-gray-700 max-w-xs">${escapeHtml(v.ubicacion || 'En ruta')}</td>
         <td class="text-center">${speedBadge}</td>
         <td class="text-center font-bold text-xs text-gray-700">${v.porcentaje_ruta !== undefined && v.porcentaje_ruta !== null ? `${v.porcentaje_ruta}%` : 'N/A'}</td>
         <td class="text-center">${etaBadge}</td>
-        <td class="text-xs text-gray-600 max-w-xs">${v.ultimo_evento || 'Sin novedad'}</td>
+        <td class="text-xs text-gray-600 max-w-xs">${escapeHtml(v.ultimo_evento || 'Sin novedad')}</td>
       </tr>
     `;
   }).join('');
@@ -172,7 +173,7 @@ export function buildHtmlReport(vehicles: ReportVehicle[], title: string = 'Repo
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} | Torre de Control Inteligente Elogia (ToCIE)</title>
+  <title>${escapeHtml(title)} | Torre de Control Inteligente Elogia (ToCIE)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -373,7 +374,7 @@ export function buildHtmlReport(vehicles: ReportVehicle[], title: string = 'Repo
   <div class="container">
     <div class="header">
       <div>
-        <h1>🚛 ${title}</h1>
+        <h1>🚛 ${escapeHtml(title)}</h1>
         <p>ControlT — Sistema Autónomo de Tráfico | Emitido: ${fechaGeneracion}</p>
       </div>
       <div class="actions-bar">

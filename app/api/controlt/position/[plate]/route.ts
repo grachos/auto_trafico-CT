@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { controltClient } from '@/lib/controlt-service';
+import { requireSession } from '@/lib/auth-guard';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,6 +8,9 @@ export async function GET(
   request: Request,
   { params }: { params: { plate: string } }
 ) {
+  const auth = await requireSession();
+  if (auth.response) return auth.response;
+
   try {
     const plate = params.plate;
     if (!plate) {
