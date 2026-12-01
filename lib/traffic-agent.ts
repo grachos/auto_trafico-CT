@@ -1,4 +1,11 @@
-import { dataStore } from './data-store';
+import {
+  atenderAlarmaReal,
+  atenderLoteATiempoReal,
+  obtenerViajes,
+  obtenerAlarmasPendientes,
+  calcularMetricas,
+  SQL_VIAJES_VIGENTES,
+} from './fleet-repository';
 import { aiService } from './ai-service';
 import { ChatMessage } from '@/types';
 import { getVehiclesPaginatedDirect } from './report-generator';
@@ -79,7 +86,7 @@ export class TrafficAgent {
     // 1. Si hay una API Key de OpenAI o Gemini configurada, usar LLM con Function Calling
     if (aiService.isConfigured()) {
       try {
-        const aiReply = await aiService.chat(userInput);
+        const aiReply = await aiService.chat(userInput, [], usuario);
         if (aiReply) return aiReply;
       } catch (err: any) {
         console.warn('[TrafficAgent] Error en IA Service, recurriendo a motor local:', err.message);
@@ -88,7 +95,6 @@ export class TrafficAgent {
 
     // 2. Motor determinístico de reglas (fallback robusto para lenguaje natural sin IA externa)
     const text = textClean;
-    const metricas = dataStore.getMetricas();
 
     // 2.1. PREGUNTAS DE CONTEO O CANTIDAD ("¿cuántos...?", "cuanto...", "total de...", "qué cantidad...")
     const isConteo = /cu[aá]nt[ao]s?|total\s+de|n[uú]mero\s+de|cantidad\s+de/i.test(text);
@@ -118,10 +124,10 @@ export class TrafficAgent {
 
       if (pool) {
         try {
-          const [flotaRows]: any = await pool.execute(`SELECT COUNT(*) as total FROM viajes`);
+          const [flotaRows]: any = await pool.execute(`SELECT COUNT(*) as total FROM viajes WHERE ${SQL_VIAJES_VIGENTES}`);
           totalFlota = Number(flotaRows[0]?.total || 0);
 
-          let whereClause = ` WHERE 1=1`;
+          let whereClause = ` WHERE ${SQL_VIAJES_VIGENTES}`;
           const params: any[] = [];
           if (filtroSemaforo !== 'TODOS') {
             whereClause += ` AND semaforo_eta = ?`;
@@ -153,26 +159,6 @@ export class TrafficAgent {
         } catch (e: any) {
           console.warn('Error en conteo determinístico MySQL:', e.message);
         }
-      }
-
-      if (totalFlota === 0) {
-        const local = dataStore.getViajes('TODOS');
-        totalFlota = local.length;
-        let filtrados = [...local];
-        if (filtroSemaforo !== 'TODOS') filtrados = filtrados.filter(v => v.semaforoETA === filtroSemaforo);
-        if (filtroVelocidad === 'EN_MOVIMIENTO') filtrados = filtrados.filter(v => (v.velocidadKmh || 0) > 0);
-        else if (filtroVelocidad === 'DETENIDO') filtrados = filtrados.filter(v => (v.velocidadKmh || 0) === 0);
-        if (minAvance !== undefined) filtrados = filtrados.filter(v => (v.porcentajeRuta || 0) >= minAvance);
-        coincidentes = filtrados.length;
-        ejemplos = filtrados.slice(0, 3).map(v => ({
-          placa: v.placa,
-          conductor: v.conductor,
-          cliente: v.cliente,
-          velocidad_kmh: v.velocidadKmh,
-          porcentaje_ruta: v.porcentajeRuta,
-          semaforo_eta: v.semaforoETA,
-          ubicacion: v.ubicacion,
-        }));
       }
 
       const pct = totalFlota > 0 ? ((coincidentes / totalFlota) * 100).toFixed(1) : '0';
@@ -268,109 +254,34 @@ export class TrafficAgent {
       (text.includes('a tiempo') || text.includes('todas') || text.includes('lote') || text.includes('seguimiento') || text.includes('pendiente') || text.includes('peniente') || text.includes('alarma') || text.includes('cola'));
 
     if (isAtencionLote) {
-      let atendidas: any[] = [];
-      let intentoEnVivo = false;
+      const lote = await atenderLoteATiempoReal({ usuario: usuario || 'Operador', canal: 'WEB_APP', limite: 10 });
 
-      // Si está configurada la API oficial en vivo de ControlT, atender primero en vivo
-      if (controltClient.isConfigured()) {
-        try {
-          const live = await controltClient.getAlarmsToAttend(100, 1);
-          const raw = live?.result || live?.data?.records || [];
-          const candidatas = raw.filter((a: any) => {
-            const snp = String(a.state_next_point || a.stateNextPoint || '');
-            const desc = String(a.description_state_next_point || '').toUpperCase();
-            const ev = String(a.alarm_name || a.eventName || '').toUpperCase();
-            return (snp === '1' || desc.includes('A TIEMPO')) && (ev.includes('SEGUIMIENTO') || ev.includes('LLAMADA'));
-          });
-
-          const lote = candidatas.slice(0, 10);
-          intentoEnVivo = lote.length > 0;
-          await Promise.all(
-            lote.map(async (c: any) => {
-              const aId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm || c.id;
-              const trip = c.trip_number || c.tripNumber || 'N/A';
-              const plate = c.license_plate || c.vehiclePlate || 'N/A';
-              const speed = c.speed || 0;
-              const address = c.address || c.current_address_location || 'En ruta';
-              const driver = c.driver_name || c.driverName || 'Sin conductor';
-              const client = c.company_customer_name || c.customerName || 'General';
-              const comment = `Vehículo en tránsito normal a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
-
-              try {
-                const attendResp = await controltClient.attendAlarm({
-                  idMonitoringOrdersAlarm: aId,
-                  numberTrip: trip,
-                  licensePlate: plate,
-                  noveltySelected: 1,
-                  comment,
-                  address,
-                });
-                if (isDuplicateAttend(attendResp)) {
-                  console.info(`[Idempotencia] ${plate} (alarma ${aId}) ya atendida/en proceso por otro canal`);
-                  return;
-                }
-                const ok = isAttendSuccess(attendResp);
-
-                await registrarAuditoriaDB({
-                  alarmaId: String(aId),
-                  nroViaje: trip,
-                  placa: plate,
-                  novedad: 'En ruta sin novedad alguna',
-                  comentario: comment,
-                  canalOrigen: 'WEB_APP',
-                  usuarioOrigen: usuario || 'Operador',
-                  exitoso: ok,
-                });
-
-                if (!ok) {
-                  console.warn(`ControlT no confirmó la atención de ${plate} (alarma ${aId})`);
-                  return;
-                }
-
-                atendidas.push({
-                  id: String(aId),
-                  placa: plate,
-                  nroViaje: trip,
-                  conductor: driver,
-                  cliente: client,
-                  ubicacion: address,
-                  velocidadKmh: speed,
-                  alarmaId: String(aId),
-                  novedadAplicada: 'En ruta sin novedad alguna',
-                  comentarioRegistrado: comment,
-                });
-              } catch (e: any) {
-                console.error(`Error atendiendo ${plate} en vivo:`, e.message);
-              }
-            })
-          );
-        } catch (e: any) {
-          console.warn('Error consultando alarmas en vivo para lote en traffic-agent:', e.message);
-        }
-      }
-
-      // Solo usar el store local si NO hubo intento en vivo (evita reportar éxito
-      // local cuando ControlT rechazó las atenciones reales)
-      if (atendidas.length === 0 && !intentoEnVivo) {
-        const res = dataStore.atenderLoteATiempo(usuario || 'Operador');
-        atendidas = res.atendidas;
-      }
-
-      if (atendidas.length === 0) {
+      if (!lote.disponible) {
         return {
           id: `msg-${Date.now()}`,
           sender: 'agent',
-          text: `🔍 Revisé la cola de ControlT y **no hay alarmas pendientes** de viajes "A tiempo" por atender en este momento. La cola para viajes a tiempo está al día.`,
+          text: `⚠️ No hay conexión con ControlT en este momento, así que no atendí ninguna alarma. Intenta de nuevo en unos minutos.`,
           timestamp: new Date().toLocaleTimeString(),
         };
       }
 
+      const atendidas = lote.atendidas;
+      if (atendidas.length === 0) {
+        let detalle = `🔍 Revisé la cola de ControlT y **no hay alarmas pendientes** de viajes "A tiempo" por atender en este momento.`;
+        if (lote.fallidas.length) detalle = `⚠️ Intenté atender ${lote.fallidas.length} alarmas pero **ControlT no confirmó ninguna**. Revisa la plataforma o intenta de nuevo.`;
+        else if (lote.duplicadas.length) detalle = `ℹ️ Las ${lote.duplicadas.length} alarmas candidatas ya están siendo atendidas por otro canal (piloto automático u otro operador).`;
+        return { id: `msg-${Date.now()}`, sender: 'agent', text: detalle, timestamp: new Date().toLocaleTimeString() };
+      }
+
       const placas = atendidas.map(a => `**${a.placa}** (${a.nroViaje})`).join(', ');
+      let extra = '';
+      if (lote.fallidas.length) extra += `\n\n⚠️ ${lote.fallidas.length} alarmas fueron rechazadas por ControlT.`;
+      if (lote.duplicadas.length) extra += `\n\nℹ️ ${lote.duplicadas.length} ya estaban siendo atendidas por otro canal.`;
 
       return {
         id: `msg-${Date.now()}`,
         sender: 'agent',
-        text: `✅ **Operación completada con éxito.**\n\nHe atendido **${atendidas.length} alarmas** de "Llamada de seguimiento" correspondientes a vehículos con Semáforo ETA **A Tiempo**:\n\n• ${placas}\n\nSe asignó la novedad *"En ruta sin novedad alguna"* y se guardó la observación en ControlT (Registrado a nombre de: \`${usuario || 'Operador'}\`).`,
+        text: `✅ **Operación completada.**\n\nHe atendido **${atendidas.length} alarmas** de "Llamada de seguimiento" correspondientes a vehículos con Semáforo ETA **A Tiempo**:\n\n• ${placas}\n\nSe asignó la novedad *"En ruta sin novedad alguna"* en ControlT (Registrado a nombre de: \`${usuario || 'Operador'}\`).${extra}`,
         timestamp: new Date().toLocaleTimeString(),
         actionTaken: {
           type: 'ATTEND_BATCH',
@@ -381,29 +292,29 @@ export class TrafficAgent {
       };
     }
 
-    // 2.6. Caso: Atender una alarma específica por viaje o placa
+    // 2.6. Caso: Atender una alarma específica por viaje o placa (contra la cola real de ControlT)
     if ((text.includes('atiende') || text.includes('atender')) && (matchViaje || matchPlaca)) {
       const query = matchViaje ? matchViaje[0] : (matchPlaca ? matchPlaca[0].toUpperCase() : '');
-      const alarmas = dataStore.getAlarmas('TODAS', true);
-      const target = alarmas.find(a => a.nroViaje === query || a.placa.toUpperCase() === query);
+      const r = await atenderAlarmaReal({
+        nroViaje: matchViaje ? query : undefined,
+        placa: !matchViaje ? query : undefined,
+        usuario: usuario || 'Operador',
+        canal: 'WEB_APP',
+      });
 
-      if (!target) {
-        return {
-          id: `msg-${Date.now()}`,
-          sender: 'agent',
-          text: `⚠️ No encontré ninguna alarma activa pendiente para la búsqueda **${query}** en ControlT (es posible que ya haya sido atendida o no tenga alarma en cola).`,
-          timestamp: new Date().toLocaleTimeString(),
-        };
+      if (r.estado !== 'OK') {
+        const texto =
+          r.estado === 'NO_ENCONTRADA' || r.estado === 'SIN_CONEXION' || r.estado === 'DUPLICADA'
+            ? `⚠️ ${r.mensaje}`
+            : `❌ ControlT no confirmó la atención de la alarma de **${query}**. ${r.mensaje}`;
+        return { id: `msg-${Date.now()}`, sender: 'agent', text: texto, timestamp: new Date().toLocaleTimeString() };
       }
 
-      const novedad = 'En ruta sin novedad alguna';
-      const comentario = `Vehículo en tránsito normal a ${target.velocidadKmh} km/h en ${target.ubicacion}. Ruta sin novedad alguna.`;
-      dataStore.atenderAlarma(target.id, novedad, comentario, 'Agente Conversacional IA');
-
+      const target = r.alarma;
       return {
         id: `msg-${Date.now()}`,
         sender: 'agent',
-        text: `✅ **Alarma atendida correctamente para ${target.placa}** (Viaje \`${target.nroViaje}\`):\n\n- **Conductor:** ${target.conductor}\n- **Novedad:** \`${novedad}\`\n- **Comentario guardado:** *"${comentario}"*\n\nLa alarma ID \`${target.id}\` quedó cerrada en ControlT.`,
+        text: `✅ **Alarma atendida correctamente para ${target.placa}** (Viaje \`${target.nroViaje}\`):\n\n- **Conductor:** ${target.conductor}\n- **Novedad:** \`${target.novedadAplicada}\`\n- **Comentario guardado:** *"${target.comentarioRegistrado}"*\n\nLa alarma ID \`${target.id}\` quedó cerrada en ControlT.`,
         timestamp: new Date().toLocaleTimeString(),
         actionTaken: {
           type: 'ATTEND_SINGLE',
@@ -433,13 +344,25 @@ export class TrafficAgent {
       (text.includes('reporte') || text.includes('resumen') || text.includes('consolidado')) &&
       (text.includes('eta') || text.includes('semaforo') || text.includes('puntualidad') || text.includes('flota'))
     ) {
-      const tardeViajes = dataStore.getViajes('TARDE');
+      const { viajes, fuente } = await obtenerViajes('TODOS');
+      if (viajes.length === 0) {
+        return {
+          id: `msg-${Date.now()}`,
+          sender: 'agent',
+          text: `⚠️ No tengo datos de viajes actualizados en este momento (ControlT no respondió y no hay una sincronización reciente). Intenta de nuevo en unos minutos.`,
+          timestamp: new Date().toLocaleTimeString(),
+        };
+      }
+      const m = calcularMetricas(viajes, [], 0);
+      const pctDe = (n: number) => ((n / m.totalViajes) * 100).toFixed(1);
+      const tardeViajes = viajes.filter(v => v.semaforoETA === 'TARDE');
       const listadoTarde = tardeViajes.slice(0, 4).map(v => `• **${v.placa}** (${v.conductor}): Cita ${v.citaProgramada} vs ETA ${v.etaEstimada}`).join('\n');
+      const origenDatos = fuente === 'CONTROLT' ? 'ControlT en vivo' : 'última sincronización';
 
       return {
         id: `msg-${Date.now()}`,
         sender: 'agent',
-        text: `📊 **Reporte de Semáforo ETA (161 Viajes Totales):**\n\n🟢 **A Tiempo:** ${metricas.aTiempo} viajes (72.0%)\n🔴 **Tarde (Retrasados):** ${metricas.tarde} viajes (24.2%)\n🟡 **Tolerancia:** ${metricas.tolerancia} viajes (1.9%)\n⚪ **Sin Cálculo:** ${metricas.sinCalculo} viajes (1.9%)\n\n📌 **Principales unidades con retraso:**\n${listadoTarde}\n\n*(Puedes descargar el reporte completo en Excel desde la pestaña de Reportes)*.`,
+        text: `📊 **Reporte de Semáforo ETA (${m.totalViajes} viajes activos — ${origenDatos}):**\n\n🟢 **A Tiempo:** ${m.aTiempo} viajes (${pctDe(m.aTiempo)}%)\n🔴 **Tarde (Retrasados):** ${m.tarde} viajes (${pctDe(m.tarde)}%)\n🟡 **Tolerancia:** ${m.tolerancia} viajes (${pctDe(m.tolerancia)}%)\n⚪ **Sin Cálculo:** ${m.sinCalculo} viajes (${pctDe(m.sinCalculo)}%)\n\n📌 **Principales unidades con retraso:**\n${listadoTarde || 'Ninguna en este momento'}\n\n*(Puedes descargar el reporte completo en Excel desde la pestaña de Reportes)*.`,
         timestamp: new Date().toLocaleTimeString(),
         actionTaken: {
           type: 'GENERATE_REPORT',
@@ -450,13 +373,23 @@ export class TrafficAgent {
 
     // 2.9. Caso: Reporte o consulta de Alarmas Críticas / Altas
     if (text.includes('critica') || text.includes('criticas') || text.includes('anomalia') || text.includes('peligro') || text.includes('desvio')) {
-      const criticas = dataStore.getAlarmas('CRITICA', true);
+      const { alarmas, disponible } = await obtenerAlarmasPendientes('TODAS');
+      if (!disponible) {
+        return {
+          id: `msg-${Date.now()}`,
+          sender: 'agent',
+          text: `⚠️ No hay conexión con ControlT en este momento, así que no puedo consultar las alarmas activas. Intenta de nuevo en unos minutos.`,
+          timestamp: new Date().toLocaleTimeString(),
+        };
+      }
+      const m = calcularMetricas([], alarmas, 0);
+      const criticas = alarmas.filter(a => a.prioridad === 'CRITICA');
       const listadoCriticas = criticas.map(a => `🚨 **${a.placa}** (${a.evento}) en *${a.ubicacion}* | Conductor: ${a.conductor} (Tel: ${a.telefono || 'N/A'})`).join('\n');
 
       return {
         id: `msg-${Date.now()}`,
         sender: 'agent',
-        text: `⚠️ **Reporte de Alarmas Activas en ControlT:**\n\n- 🔴 **Críticas (${metricas.alarmasCriticas}):**\n${listadoCriticas || 'Ninguna activa en este momento'}\n\n- 🟠 **Altas (${metricas.alarmasAltas}):** En su mayoría *Llamadas de seguimiento* gestionables por el agente.\n- 🟢 **Bajas (${metricas.alarmasBajas})**\n\n¿Deseas que atienda las de prioridad alta o requieres contactar a alguno de los conductores con alerta crítica?`,
+        text: `⚠️ **Reporte de Alarmas Activas en ControlT:**\n\n- 🔴 **Críticas (${m.alarmasCriticas}):**\n${listadoCriticas || 'Ninguna activa en este momento'}\n\n- 🟠 **Altas (${m.alarmasAltas}):** En su mayoría *Llamadas de seguimiento* gestionables por el agente.\n- 🟢 **Bajas (${m.alarmasBajas})**\n\n¿Deseas que atienda las de prioridad alta o requieres contactar a alguno de los conductores con alerta crítica?`,
         timestamp: new Date().toLocaleTimeString(),
       };
     }

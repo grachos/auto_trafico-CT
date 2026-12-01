@@ -1,5 +1,5 @@
 import { getMySqlPool } from './db';
-import { dataStore } from './data-store';
+import { VIAJES_FRESCURA_HORAS } from './fleet-repository';
 import { escapeHtml } from './auth-guard';
 
 export interface ReportVehicle {
@@ -18,7 +18,7 @@ export interface ReportVehicle {
 }
 
 /**
- * Consulta todos los vehículos que coincidan con la búsqueda directamente de MySQL o dataStore
+ * Consulta todos los vehículos que coincidan con la búsqueda directamente del snapshot MySQL (solo viajes vigentes)
  */
 export async function getVehiclesForReport(
   busqueda: string = '',
@@ -33,7 +33,7 @@ export async function getVehiclesForReport(
   if (pool) {
     try {
       let sql = `SELECT nro_viaje, placa, conductor, telefono, cliente, origen, destino, semaforo_eta, porcentaje_ruta, velocidad_kmh, ubicacion, ultimo_evento 
-                 FROM viajes WHERE 1=1`;
+                 FROM viajes WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
       const params: any[] = [];
 
       if (filtroSemaforo !== 'TODOS') {
@@ -74,44 +74,8 @@ export async function getVehiclesForReport(
     }
   }
 
-  // Fallback a dataStore local
-  let local = dataStore.getViajes(filtroSemaforo as any);
-  if (filtroVelocidad === 'EN_MOVIMIENTO') {
-    local = local.filter(v => (v.velocidadKmh || 0) > 0);
-  } else if (filtroVelocidad === 'DETENIDO') {
-    local = local.filter(v => (v.velocidadKmh || 0) === 0);
-  }
-
-  if (minPorcentajeAvance !== undefined && !isNaN(minPorcentajeAvance)) {
-    local = local.filter(v => (v.porcentajeRuta || 0) >= minPorcentajeAvance);
-  }
-  if (maxPorcentajeAvance !== undefined && !isNaN(maxPorcentajeAvance)) {
-    local = local.filter(v => (v.porcentajeRuta || 0) <= maxPorcentajeAvance);
-  }
-
-  if (q) {
-    local = local.filter(v =>
-      v.placa.toLowerCase().includes(q) ||
-      v.conductor.toLowerCase().includes(q) ||
-      v.nroViaje.includes(q) ||
-      (v.cliente && v.cliente.toLowerCase().includes(q))
-    );
-  }
-
-  return local.map(v => ({
-    nro_viaje: v.nroViaje,
-    placa: v.placa,
-    conductor: v.conductor,
-    telefono: v.telefono,
-    cliente: v.cliente,
-    origen: v.origen,
-    destino: v.destino,
-    semaforo_eta: v.semaforoETA,
-    porcentaje_ruta: v.porcentajeRuta,
-    velocidad_kmh: v.velocidadKmh,
-    ubicacion: v.ubicacion,
-    ultimo_evento: v.ultimoEvento,
-  }));
+  // Sin fallback a datos de ejemplo: si MySQL no está disponible no hay vehículos que mostrar.
+  return [];
 }
 
 /**
@@ -494,7 +458,7 @@ export async function getVehiclesPaginatedDirect(
 
   if (pool) {
     try {
-      let whereClause = ` WHERE 1=1`;
+      let whereClause = ` WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_HORAS} HOUR)`;
       const params: any[] = [];
 
       if (filtroSemaforo !== 'TODOS') {
@@ -542,46 +506,6 @@ export async function getVehiclesPaginatedDirect(
     } catch (e: any) {
       console.warn('Error en paginación directa MySQL:', e.message);
     }
-  }
-
-  if (rows.length === 0 && total === 0) {
-    let local = dataStore.getViajes(filtroSemaforo as any);
-    if (filtroVelocidad === 'EN_MOVIMIENTO') {
-      local = local.filter(v => (v.velocidadKmh || 0) > 0);
-    } else if (filtroVelocidad === 'DETENIDO') {
-      local = local.filter(v => (v.velocidadKmh || 0) === 0);
-    }
-
-    if (minPorcentajeAvance !== undefined && !isNaN(minPorcentajeAvance)) {
-      local = local.filter(v => (v.porcentajeRuta || 0) >= minPorcentajeAvance);
-    }
-    if (maxPorcentajeAvance !== undefined && !isNaN(maxPorcentajeAvance)) {
-      local = local.filter(v => (v.porcentajeRuta || 0) <= maxPorcentajeAvance);
-    }
-
-    if (q) {
-      local = local.filter(v =>
-        v.placa.toLowerCase().includes(q) ||
-        v.conductor.toLowerCase().includes(q) ||
-        v.nroViaje.includes(q) ||
-        (v.cliente && v.cliente.toLowerCase().includes(q))
-      );
-    }
-    total = local.length;
-    rows = local.slice(offset, offset + safeLimit).map(v => ({
-      nro_viaje: v.nroViaje,
-      placa: v.placa,
-      conductor: v.conductor,
-      telefono: v.telefono,
-      cliente: v.cliente,
-      origen: v.origen,
-      destino: v.destino,
-      semaforo_eta: v.semaforoETA,
-      porcentaje_ruta: v.porcentajeRuta,
-      velocidad_kmh: v.velocidadKmh,
-      ubicacion: v.ubicacion,
-      ultimo_evento: v.ultimoEvento,
-    }));
   }
 
   if (rows.length === 0) {

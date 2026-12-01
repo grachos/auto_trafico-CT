@@ -1,118 +1,70 @@
 import { NextResponse } from 'next/server';
-import { dataStore } from '@/lib/data-store';
-import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
-import { registrarAuditoriaDB } from '@/lib/db';
 import { requireSession } from '@/lib/auth-guard';
+import { atenderAlarmaReal, atenderLoteATiempoReal } from '@/lib/fleet-repository';
 
+/**
+ * Atención de alarmas desde el tablero web. Siempre contra la cola REAL de ControlT:
+ *  - { alarmaId, comentario? }  → atiende una alarma.
+ *  - { mode: 'BATCH_ON_TIME' }  → atiende en lote las llamadas de seguimiento de vehículos a tiempo.
+ * La autoría se toma de la sesión validada, nunca del cuerpo de la petición.
+ */
 export async function POST(request: Request) {
   const auth = await requireSession();
   if (auth.response) return auth.response;
+  const usuario = auth.user.usuario;
 
   try {
-    const body = await request.json();
-    const { mode, alarmaId, novedad, comentario } = body;
-    // La autoría se toma de la sesión validada, nunca del cuerpo de la petición
-    const atendidaPor = auth.user.usuario;
+    const body = await request.json().catch(() => ({}));
+    const { mode, alarmaId, comentario } = body || {};
 
     if (mode === 'BATCH_ON_TIME') {
-      const res = dataStore.atenderLoteATiempo(atendidaPor);
-      const fallidas: string[] = [];
-      const duplicadas: string[] = [];
-
-      // Si está configurada la API en vivo, enviar cada una a ControlT
-      if (controltClient.isConfigured()) {
-        for (const a of res.atendidas) {
-          try {
-            const r = await controltClient.attendAlarm({
-              idMonitoringOrdersAlarm: a.id,
-              numberTrip: a.nroViaje,
-              licensePlate: a.placa,
-              noveltySelected: 1, // ID estándar para "En ruta sin novedad alguna"
-              codeNoveltySelected: 'EN_RUTA',
-              comment: a.comentarioRegistrado || 'En ruta sin novedad alguna',
-            });
-            if (isDuplicateAttend(r)) duplicadas.push(a.id);
-            else if (!isAttendSuccess(r)) fallidas.push(a.id);
-          } catch (e: any) {
-            fallidas.push(a.id);
-            console.error(`Error enviando atención de alarma ${a.id} a ControlT en vivo:`, e.message);
-          }
-        }
+      const r = await atenderLoteATiempoReal({ usuario, canal: 'WEB_APP', limite: 10 });
+      if (!r.disponible) {
+        return NextResponse.json(
+          { success: false, live: false, error: 'No hay conexión con ControlT en este momento.' },
+          { status: 503 }
+        );
       }
-
+      const partes = [`Se atendieron ${r.atendidas.length} alarmas.`];
+      if (r.duplicadas.length) partes.push(`${r.duplicadas.length} ya estaban siendo atendidas por otro canal.`);
+      if (r.fallidas.length) partes.push(`${r.fallidas.length} fueron rechazadas por ControlT.`);
+      if (r.candidatas === 0) partes.splice(0, partes.length, 'No hay llamadas de seguimiento de vehículos a tiempo pendientes.');
       return NextResponse.json({
-        success: fallidas.length === 0,
-        live: controltClient.isConfigured(),
-        message: fallidas.length === 0
-          ? `Se atendieron ${res.total} alarmas automáticamente.`
-          : `Se procesaron ${res.total} alarmas; ${fallidas.length} fueron rechazadas por ControlT.`,
-        atendidas: res.atendidas,
-        fallidas,
-        duplicadas,
+        success: r.fallidas.length === 0,
+        live: true,
+        message: partes.join(' '),
+        candidatas: r.candidatas,
+        atendidas: r.atendidas,
+        fallidas: r.fallidas.map((a) => a.id),
+        duplicadas: r.duplicadas.map((a) => a.id),
       });
     }
 
-    if (!alarmaId || !novedad) {
-      return NextResponse.json({ success: false, error: 'Faltan campos obligatorios' }, { status: 400 });
+    if (!alarmaId) {
+      return NextResponse.json({ success: false, error: 'Falta el campo obligatorio alarmaId' }, { status: 400 });
     }
 
-    // 1. Guardar en el store local y auditoría
-    const resultado = dataStore.atenderAlarma(alarmaId, novedad, comentario || 'En ruta sin novedad alguna', atendidaPor || 'Operador Web');
-
-    if (!resultado) {
-      return NextResponse.json({ success: false, error: 'Alarma no encontrada' }, { status: 404 });
-    }
-
-    // 2. Si está configurada la API de ControlT, enviar en VIVO a /Alarms/attend/Save/Novelty
-    let controltResponse = null;
-    const live = controltClient.isConfigured();
-    let exitoso = !live; // en modo local (sin ControlT) la atención queda solo en el store
-    if (live) {
-      try {
-        controltResponse = await controltClient.attendAlarm({
-          idMonitoringOrdersAlarm: resultado.id,
-          numberTrip: resultado.nroViaje,
-          licensePlate: resultado.placa,
-          noveltySelected: 1,
-          codeNoveltySelected: 'EN_RUTA',
-          comment: comentario || resultado.comentarioRegistrado || 'En ruta sin novedad alguna',
-          address: resultado.ubicacion || 'En ruta',
-        });
-        exitoso = isAttendSuccess(controltResponse);
-      } catch (err: any) {
-        console.error('Error guardando en ControlT en vivo:', err.message);
-      }
-
-      if (isDuplicateAttend(controltResponse)) {
-        return NextResponse.json(
-          { success: false, duplicate: true, error: (controltResponse as any).error },
-          { status: 409 }
-        );
-      }
-    }
-
-    // 3. Registrar en base de datos Supabase
-    await registrarAuditoriaDB({
-      alarmaId: resultado.id,
-      nroViaje: resultado.nroViaje,
-      placa: resultado.placa,
-      novedad: resultado.novedadAplicada || novedad,
-      comentario: resultado.comentarioRegistrado || comentario,
-      canalOrigen: 'WEB_APP',
-      usuarioOrigen: atendidaPor,
-      exitoso,
+    const r = await atenderAlarmaReal({
+      alarmaId: String(alarmaId),
+      comentario: typeof comentario === 'string' && comentario.trim() ? comentario.trim().slice(0, 500) : undefined,
+      usuario,
+      canal: 'WEB_APP',
     });
 
-    return NextResponse.json({
-      success: exitoso,
-      live,
-      message: exitoso
-        ? 'Alarma atendida y cerrada exitosamente'
-        : 'ControlT no confirmó la atención de la alarma. Verifica en la plataforma.',
-      alarma: resultado,
-      controltResponse,
-    });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    switch (r.estado) {
+      case 'OK':
+        return NextResponse.json({ success: true, live: true, message: 'Alarma atendida y cerrada en ControlT', alarma: r.alarma });
+      case 'DUPLICADA':
+        return NextResponse.json({ success: false, duplicate: true, error: r.mensaje }, { status: 409 });
+      case 'NO_ENCONTRADA':
+        return NextResponse.json({ success: false, error: r.mensaje }, { status: 404 });
+      case 'SIN_CONEXION':
+        return NextResponse.json({ success: false, live: false, error: r.mensaje }, { status: 503 });
+      default:
+        return NextResponse.json({ success: false, live: true, error: r.mensaje, alarma: r.alarma }, { status: 502 });
+    }
+  } catch (err: any) {
+    console.error('[attend] Error atendiendo alarma:', err);
+    return NextResponse.json({ success: false, error: 'Error interno atendiendo la alarma.' }, { status: 500 });
   }
 }

@@ -1,5 +1,5 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
-import { dataStore } from '@/lib/data-store';
+import { obtenerViajesCrudosControlT, obtenerAlarmasCrudasControlT, mapViajeControlT } from '@/lib/fleet-repository';
 import { telegramService } from '@/lib/telegram-service';
 import {
   getMySqlPool,
@@ -35,6 +35,8 @@ export interface CicloMonitoreoResult {
   alertasNotificadasTelegram: number;
   detallesAtenciones: Array<{ placa: string; viaje: string; evento: string }>;
   detallesAnomalias: AnomaliaCritica[];
+  controltDisponible?: boolean;
+  omitido?: string;
 }
 
 /**
@@ -63,106 +65,70 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
 
   const pool = getMySqlPool();
 
-  // 1. Obtener viajes y alarmas (en vivo de ControlT o fallback de dataStore)
-  let rawTrips: any[] = [];
-  let rawAlarms: any[] = [];
+  // 1. Obtener viajes y alarmas EN VIVO de ControlT.
+  //    Regla: datos reales o nada. Si ControlT no responde NO se usan datos de ejemplo:
+  //    se omite el ciclo para no sincronizar ni alertar sobre información falsa.
+  const viajesCrudos = await obtenerViajesCrudosControlT();
+  const alarmasCrudas = await obtenerAlarmasCrudasControlT();
+  const rawTrips: any[] = viajesCrudos || [];
+  const rawAlarms: any[] = alarmasCrudas || [];
+  resultado.controltDisponible = viajesCrudos !== null || alarmasCrudas !== null;
 
-  if (controltClient.isConfigured()) {
-    try {
-      const tripsData = await controltClient.getSummaryTrips(200, 1);
-      rawTrips = tripsData?.result || tripsData?.data?.records || [];
-    } catch (e: any) {
-      console.warn('Error descargando viajes de ControlT para monitoreo:', e.message);
-    }
-
-    try {
-      const alarmsData = await controltClient.getAlarmsToAttend(100, 1);
-      rawAlarms = alarmsData?.result || alarmsData?.data?.records || (Array.isArray(alarmsData) ? alarmsData : []);
-    } catch (e: any) {
-      console.warn('Error descargando alarmas de ControlT para monitoreo:', e.message);
-    }
-  }
-
-  // Fallback a almacén local si ControlT no responde o no está configurado
-  if (rawTrips.length === 0) {
-    rawTrips = dataStore.getViajes('TODOS').map(v => ({
-      id_monitoring_order: v.id,
-      trip_number: v.nroViaje,
-      license_plate: v.placa,
-      driver_name: v.conductor,
-      driver_phone: v.telefono,
-      company_customer_name: v.cliente,
-      origin_city_name: v.origen,
-      destiny_city_name: v.destino,
-      state_next_point: v.semaforoETA === 'A_TIEMPO' ? '1' : v.semaforoETA === 'TARDE' ? '3' : '2',
-      description_state_next_point: v.semaforoETA,
-      percentage_travel: v.porcentajeRuta,
-      speed: v.velocidadKmh,
-      current_address_location: v.ubicacion,
-      last_event: v.ultimoEvento,
-    }));
-  }
-
-  if (rawAlarms.length === 0) {
-    rawAlarms = dataStore.getAlarmas('TODAS', true).map(a => ({
-      id_monitoring_orders_alarm: a.id,
-      trip_number: a.nroViaje,
-      license_plate: a.placa,
-      driver_name: a.conductor,
-      driver_phone: a.telefono,
-      company_customer_name: a.cliente,
-      priority: a.prioridad,
-      alarm_name: a.evento,
-      speed: a.velocidadKmh,
-      address: a.ubicacion,
-      state_next_point: a.semaforoETA === 'A_TIEMPO' ? '1' : a.semaforoETA === 'TARDE' ? '3' : '2',
-      description_state_next_point: a.semaforoETA,
-    }));
+  if (!resultado.controltDisponible) {
+    resultado.omitido = 'ControlT no está configurado o no respondió; ciclo omitido (sin datos de ejemplo).';
+    console.warn('[Monitoreo] ' + resultado.omitido);
+    return resultado;
   }
 
   resultado.totalViajesSincronizados = rawTrips.length;
   resultado.totalAlarmasSincronizadas = rawAlarms.length;
 
-  // 2. Sincronización en MySQL de los viajes para mantener el estado fresco
+  // 2. Sincronización en MySQL de los viajes (snapshot usado por reportes y consultas).
+  //    actualizado_en se fuerza en cada ciclo para poder distinguir viajes vigentes de finalizados.
   if (pool && rawTrips.length > 0) {
     for (const r of rawTrips) {
       try {
-        const snp = String(r.state_next_point || r.stateNextPoint || '');
-        const desc = String(r.description_state_next_point || '').toUpperCase();
-
-        let semaforo = 'SIN_CALCULO';
-        if (snp === '1' || desc.includes('A TIEMPO')) semaforo = 'A_TIEMPO';
-        else if (snp === '3' || desc.includes('TARDE') || desc.includes('RETRAS')) semaforo = 'TARDE';
-        else if (snp === '2' || desc.includes('TOLERANCIA')) semaforo = 'TOLERANCIA';
-
+        const v = mapViajeControlT(r);
         await pool.execute(
           `INSERT INTO viajes 
-           (id, nro_viaje, placa, conductor, cliente, origen, destino, semaforo_eta, porcentaje_ruta, velocidad_kmh, ubicacion, ultimo_evento)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (id, nro_viaje, placa, conductor, telefono, cliente, origen, destino, semaforo_eta, porcentaje_ruta, velocidad_kmh, ubicacion, ultimo_evento, actualizado_en)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
            ON DUPLICATE KEY UPDATE 
+           placa = VALUES(placa),
+           conductor = VALUES(conductor),
+           telefono = VALUES(telefono),
            semaforo_eta = VALUES(semaforo_eta),
            porcentaje_ruta = VALUES(porcentaje_ruta),
            velocidad_kmh = VALUES(velocidad_kmh),
            ubicacion = VALUES(ubicacion),
-           ultimo_evento = VALUES(ultimo_evento)`,
+           ultimo_evento = VALUES(ultimo_evento),
+           actualizado_en = CURRENT_TIMESTAMP`,
           [
-            String(r.id_monitoring_order || r.idTrip || Math.random()),
-            String(r.trip_number || r.tripNumber || r.idTrip || 'N/A'),
-            String(r.license_plate || r.vehiclePlate || 'N/A'),
-            String(r.driver_name || r.driverName || 'Sin conductor'),
-            String(r.company_customer_name || r.customerName || 'General'),
-            String(r.origin_city_name || r.origin || 'Origen'),
-            String(r.destiny_city_name || r.destination || 'Destino'),
-            semaforo,
-            Number(r.percentage_travel || r.routePercentage || 0),
-            Number(r.speed || 0),
-            String(r.current_address_location || r.currentLocation || 'En ruta'),
-            String(r.last_event || r.lastEvent || 'Tránsito'),
+            v.id.substring(0, 36),
+            v.nroViaje.substring(0, 20),
+            v.placa.substring(0, 10),
+            v.conductor.substring(0, 120),
+            (v.telefono || '').substring(0, 30) || null,
+            v.cliente.substring(0, 120),
+            v.origen.substring(0, 80),
+            v.destino.substring(0, 80),
+            v.semaforoETA,
+            v.porcentajeRuta,
+            v.velocidadKmh,
+            v.ubicacion,
+            v.ultimoEvento,
           ]
         );
       } catch (e: any) {
-        // Ignorar duplicados o errores menores en viajes individuales
+        console.warn('[Monitoreo] No se pudo sincronizar un viaje:', e.code || e.message);
       }
+    }
+
+    // Limpieza: viajes que ControlT dejó de reportar hace más de 7 días (finalizados)
+    try {
+      await pool.execute(`DELETE FROM viajes WHERE actualizado_en < (CURRENT_TIMESTAMP - INTERVAL 7 DAY)`);
+    } catch (e: any) {
+      console.warn('[Monitoreo] No se pudo limpiar viajes antiguos:', e.code || e.message);
     }
   }
 
@@ -188,25 +154,21 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
         const address = c.address || c.current_address_location || 'En ruta';
         const comment = `Vehículo en movimiento a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
 
-        let exitoso = true;
-        if (controltClient.isConfigured()) {
-          const resp = await controltClient.attendAlarm({
-            idMonitoringOrdersAlarm: alarmId,
-            numberTrip: tripNum,
-            licensePlate: plate,
-            noveltySelected: 1, // "En ruta sin novedad alguna"
-            codeNoveltySelected: 'EN_RUTA',
-            comment,
-            address,
-          });
-          if (isDuplicateAttend(resp)) {
-            // Otro canal ya la atendió o la está atendiendo: no auditar ni contar
-            continue;
-          }
-          exitoso = isAttendSuccess(resp);
-        } else {
-          dataStore.atenderAlarma(alarmId, 'En ruta sin novedad alguna', comment, 'Piloto Automático Local');
+        // Las alarmas provienen de ControlT en vivo (el ciclo se omite si no hay conexión)
+        const resp = await controltClient.attendAlarm({
+          idMonitoringOrdersAlarm: alarmId,
+          numberTrip: tripNum,
+          licensePlate: plate,
+          noveltySelected: 1, // "En ruta sin novedad alguna"
+          codeNoveltySelected: 'EN_RUTA',
+          comment,
+          address,
+        });
+        if (isDuplicateAttend(resp)) {
+          // Otro canal ya la atendió o la está atendiendo: no auditar ni contar
+          continue;
         }
+        const exitoso = isAttendSuccess(resp);
 
         await registrarAuditoriaDB({
           alarmaId: String(alarmId),
