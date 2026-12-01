@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mysql, { Pool } from 'mysql2/promise';
 
 let pool: Pool | null = null;
@@ -163,9 +164,10 @@ export async function registrarSesionUsuario(params: {
   try {
     const rawId = params.identificador || '';
     // Si el identificador supera 100 caracteres (ej: token JWT de ControlT), usar los primeros 100 caracteres
-    // para cumplir con la columna VARCHAR(100) y almacenar el token completo en token_controlt (TEXT)
+    // para cumplir con la columna VARCHAR(100)
     const safeId = rawId.length > 100 ? rawId.substring(0, 100) : rawId;
-    const finalToken = params.token || rawId;
+    // Seguridad: el token de ControlT NO se persiste (la app no lo lee de la BD).
+    // Cada canal re-autentica contra ControlT cuando lo necesita.
 
     const query = `
       INSERT INTO usuarios_controlt_sesiones
@@ -174,7 +176,7 @@ export async function registrarSesionUsuario(params: {
       ON DUPLICATE KEY UPDATE
         usuario_controlt = VALUES(usuario_controlt),
         nombre = VALUES(nombre),
-        token_controlt = VALUES(token_controlt),
+        token_controlt = NULL,
         activo = 1,
         ultimo_acceso = CURRENT_TIMESTAMP
     `;
@@ -183,7 +185,7 @@ export async function registrarSesionUsuario(params: {
       params.canal,
       safeId,
       params.nombre || params.usuario,
-      finalToken || null,
+      null,
     ]);
     return true;
   } catch (err: any) {
@@ -271,66 +273,90 @@ export async function cerrarSesionUsuario(
   }
 }
 
-/**
- * Guarda un código temporal de autorización OAuth 2.0 (expira tras canje)
- */
-export async function guardarCodigoOAuth(
-  code: string,
-  data: { usuario: string; nombre: string; token: string }
-): Promise<boolean> {
-  const p = getMySqlPool();
-  if (!p) return false;
-  await ensureAuthTableExists();
 
+// ---------------------------------------------------------------------------
+// Idempotencia de atención de alarmas
+// Garantiza que una misma alarma no sea atendida dos veces en paralelo por
+// distintos canales (cron/piloto, web, chat IA, Telegram, MCP).
+// ---------------------------------------------------------------------------
+
+let lockTableReady = false;
+const LOCK_STALE_MINUTES = 3;
+
+async function ensureAlarmLockTable(p: Pool): Promise<void> {
+  if (lockTableReady) return;
+  await p.execute(`
+    CREATE TABLE IF NOT EXISTS alarmas_atencion_lock (
+      alarma_id VARCHAR(64) NOT NULL PRIMARY KEY,
+      claim_id CHAR(32) NOT NULL,
+      usuario VARCHAR(120) NULL,
+      estado ENUM('EN_PROCESO','OK','FALLIDA') NOT NULL DEFAULT 'EN_PROCESO',
+      intentos INT NOT NULL DEFAULT 1,
+      creado TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      actualizado TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_lock_estado (estado, actualizado)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  lockTableReady = true;
+}
+
+export type ReclamoAtencion =
+  | { permitido: true; claimId: string | null }
+  | { permitido: false; estado: 'EN_PROCESO' | 'OK'; usuario?: string };
+
+/**
+ * Reclama de forma atómica el derecho a atender una alarma.
+ * - Si nadie la ha tocado, o el intento previo FALLÓ, o quedó colgado más de
+ *   LOCK_STALE_MINUTES en EN_PROCESO → se concede.
+ * - Si ya está OK o en proceso por otro canal → se rechaza (duplicada).
+ * Si la BD no está disponible se permite la atención (fail-open) para no
+ * bloquear la operación; queda registrado en logs.
+ */
+export async function reclamarAtencionAlarma(alarmaId: string, usuario: string): Promise<ReclamoAtencion> {
+  const p = getMySqlPool();
+  if (!p || !alarmaId) return { permitido: true, claimId: null };
+
+  const claimId = crypto.randomBytes(16).toString('hex');
   try {
+    await ensureAlarmLockTable(p);
+    const puedeTomar = `(estado = 'FALLIDA' OR (estado = 'EN_PROCESO' AND actualizado < (CURRENT_TIMESTAMP - INTERVAL ${LOCK_STALE_MINUTES} MINUTE)))`;
+    // Nota: claim_id se evalúa primero; las columnas siguientes solo cambian si este reclamo ganó.
     await p.execute(
-      `INSERT INTO usuarios_controlt_sesiones 
-       (usuario_controlt, canal, identificador_canal, nombre, token_controlt, activo, ultimo_acceso)
-       VALUES (?, 'OAUTH_CODE', ?, ?, ?, 1, CURRENT_TIMESTAMP)
-       ON DUPLICATE KEY UPDATE token_controlt = VALUES(token_controlt), activo = 1, ultimo_acceso = CURRENT_TIMESTAMP`,
-      [data.usuario, code, data.nombre, data.token]
+      `INSERT INTO alarmas_atencion_lock (alarma_id, claim_id, usuario, estado, intentos, actualizado)
+       VALUES (?, ?, ?, 'EN_PROCESO', 1, CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE
+         claim_id    = IF(${puedeTomar}, VALUES(claim_id), claim_id),
+         usuario     = IF(claim_id = VALUES(claim_id), VALUES(usuario), usuario),
+         intentos    = IF(claim_id = VALUES(claim_id), intentos + 1, intentos),
+         estado      = IF(claim_id = VALUES(claim_id), 'EN_PROCESO', estado),
+         actualizado = IF(claim_id = VALUES(claim_id), CURRENT_TIMESTAMP, actualizado)`,
+      [String(alarmaId), claimId, usuario]
     );
-    return true;
+
+    const [rows]: any = await p.execute(
+      `SELECT claim_id, estado, usuario FROM alarmas_atencion_lock WHERE alarma_id = ? LIMIT 1`,
+      [String(alarmaId)]
+    );
+    const row = rows?.[0];
+    if (row && row.claim_id === claimId) return { permitido: true, claimId };
+    return { permitido: false, estado: row?.estado === 'OK' ? 'OK' : 'EN_PROCESO', usuario: row?.usuario || undefined };
   } catch (err: any) {
-    console.error('Error guardando código OAuth en MySQL:', err.message);
-    return false;
+    console.warn('[Idempotencia] No se pudo reclamar la alarma, se continúa sin bloqueo:', err.message);
+    return { permitido: true, claimId: null };
   }
 }
 
-/**
- * Canjea un código de autorización OAuth por los datos del usuario y lo invalida
- */
-export async function canjearCodigoOAuth(
-  code: string
-): Promise<{ valido: boolean; usuario?: string; nombre?: string; token?: string }> {
+/** Cierra el reclamo con el resultado real (OK / FALLIDA). Solo afecta al reclamo propio. */
+export async function finalizarAtencionAlarma(alarmaId: string, claimId: string | null, exitoso: boolean): Promise<void> {
   const p = getMySqlPool();
-  if (!p) return { valido: false };
-
+  if (!p || !claimId) return;
   try {
-    const [rows]: any = await p.execute(
-      `SELECT usuario_controlt, nombre, token_controlt 
-       FROM usuarios_controlt_sesiones 
-       WHERE canal = 'OAUTH_CODE' AND identificador_canal = ? AND activo = 1 
-       LIMIT 1`,
-      [code]
+    await p.execute(
+      `UPDATE alarmas_atencion_lock SET estado = ?, actualizado = CURRENT_TIMESTAMP WHERE alarma_id = ? AND claim_id = ?`,
+      [exitoso ? 'OK' : 'FALLIDA', String(alarmaId), claimId]
     );
-
-    if (rows && rows.length > 0) {
-      await p.execute(
-        `UPDATE usuarios_controlt_sesiones SET activo = 0 WHERE canal = 'OAUTH_CODE' AND identificador_canal = ?`,
-        [code]
-      );
-      return {
-        valido: true,
-        usuario: rows[0].usuario_controlt,
-        nombre: rows[0].nombre,
-        token: rows[0].token_controlt,
-      };
-    }
-    return { valido: false };
   } catch (err: any) {
-    console.error('Error canjeando código OAuth en MySQL:', err.message);
-    return { valido: false };
+    console.warn('[Idempotencia] No se pudo finalizar el reclamo de la alarma:', err.message);
   }
 }
 

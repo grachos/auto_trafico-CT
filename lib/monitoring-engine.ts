@@ -1,4 +1,4 @@
-import { controltClient, isAttendSuccess } from '@/lib/controlt-service';
+import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
 import { dataStore } from '@/lib/data-store';
 import { telegramService } from '@/lib/telegram-service';
 import {
@@ -199,6 +199,10 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
             comment,
             address,
           });
+          if (isDuplicateAttend(resp)) {
+            // Otro canal ya la atendió o la está atendiendo: no auditar ni contar
+            continue;
+          }
           exitoso = isAttendSuccess(resp);
         } else {
           dataStore.atenderAlarma(alarmId, 'En ruta sin novedad alguna', comment, 'Piloto Automático Local');

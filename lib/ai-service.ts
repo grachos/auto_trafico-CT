@@ -1,4 +1,4 @@
-import { controltClient } from './controlt-service';
+import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
 import { dataStore } from './data-store';
 import { getMySqlPool, registrarAuditoriaDB } from './db';
 import { ChatMessage } from '@/types';
@@ -688,8 +688,9 @@ export class AIService {
         const nov = novedad || 'En ruta sin novedad alguna';
         const com = comentario || 'Vehículo en tránsito normal. Ruta sin novedad alguna.';
 
-        let liveRes = null;
-        if (controltClient.isConfigured()) {
+        let liveRes: any = null;
+        const live = controltClient.isConfigured();
+        if (live) {
           try {
             liveRes = await controltClient.attendAlarm({
               idMonitoringOrdersAlarm: alarmaId,
@@ -699,9 +700,16 @@ export class AIService {
               comment: com,
             });
           } catch (e) {}
+
+          if (isDuplicateAttend(liveRes)) {
+            return {
+              data: { status: 'DUPLICADA', alarmaId, placa, nroViaje, mensaje: liveRes.error },
+            };
+          }
         }
 
-        dataStore.atenderAlarma(alarmaId, nov, com, 'Agente IA LLM');
+        const exitoso = live ? isAttendSuccess(liveRes) : true;
+        if (exitoso) dataStore.atenderAlarma(alarmaId, nov, com, 'Agente IA LLM');
 
         await registrarAuditoriaDB({
           alarmaId: String(alarmaId),
@@ -711,8 +719,20 @@ export class AIService {
           comentario: com,
           canalOrigen: 'WEB_APP',
           usuarioOrigen: 'Agente LLM',
-          exitoso: true,
+          exitoso,
         });
+
+        if (!exitoso) {
+          return {
+            data: {
+              status: 'ERROR',
+              alarmaId,
+              placa,
+              nroViaje,
+              mensaje: `ControlT no confirmó la atención de la alarma ${alarmaId}. ${liveRes?.error || 'Verifica en la plataforma.'}`,
+            },
+          };
+        }
 
         return {
           data: { status: 'OK', alarmaId, placa, nroViaje, mensaje: 'Alarma atendida y registrada en MySQL' },
@@ -726,6 +746,7 @@ export class AIService {
 
       case 'atender_alarmas_en_lote_a_tiempo': {
         let atendidas: any[] = [];
+        let intentoEnVivo = false;
 
         if (controltClient.isConfigured()) {
           try {
@@ -739,6 +760,7 @@ export class AIService {
             });
 
             const lote = candidatas.slice(0, 5);
+            intentoEnVivo = lote.length > 0;
             await Promise.all(
               lote.map(async (c: any) => {
                 const aId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm || c.id;
@@ -751,7 +773,7 @@ export class AIService {
                 const comment = `Vehículo en tránsito normal a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
 
                 try {
-                  await controltClient.attendAlarm({
+                  const resp = await controltClient.attendAlarm({
                     idMonitoringOrdersAlarm: aId,
                     numberTrip: trip,
                     licensePlate: plate,
@@ -759,6 +781,8 @@ export class AIService {
                     comment,
                     address,
                   });
+                  if (isDuplicateAttend(resp)) return;
+                  const ok = isAttendSuccess(resp);
 
                   await registrarAuditoriaDB({
                     alarmaId: String(aId),
@@ -768,8 +792,9 @@ export class AIService {
                     comentario: comment,
                     canalOrigen: 'WEB_APP',
                     usuarioOrigen: 'Agente LLM Lote',
-                    exitoso: true,
+                    exitoso: ok,
                   });
+                  if (!ok) return;
 
                   atendidas.push({
                     placa: plate,
@@ -789,7 +814,7 @@ export class AIService {
           } catch (e) {}
         }
 
-        if (atendidas.length === 0) {
+        if (atendidas.length === 0 && !intentoEnVivo) {
           const localBatch = dataStore.atenderLoteATiempo('Agente LLM Lote');
           atendidas = localBatch.atendidas;
         }
