@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '../../../lib/controlt-service';
 import { safeEqual } from '../../../lib/auth-guard';
 import { getUsuarioSistemaPorDefecto } from '../../../lib/admin-config';
-import { dataStore } from '../../../lib/data-store';
+import { obtenerViajesMySql, calcularMetricas } from '../../../lib/fleet-repository';
 import {
   registrarAuditoriaDB,
   verificarORegistrarUsuarioGlobal,
@@ -676,18 +676,31 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
         console.warn('[MCP] Fallback a local en consultar_viajes:', err.message);
       }
 
-      // Fallback a datastore local si ControlT está temporalmente inaccesible
-      const fallbackViajes = dataStore.getViajes(filtro);
+      // Sin datos de ejemplo: último snapshot real sincronizado por el cron (viajes vigentes)
+      const snapshot = await obtenerViajesMySql(filtro);
+      if (snapshot.length === 0) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'SERVICE_UNAVAILABLE: ControlT no respondió y no hay una sincronización reciente de viajes.\n\n💡 Instrucción de acción: Reintenta consultar_viajes en unos minutos. No inventes datos.',
+            },
+          ],
+          structuredContent: { error_code: 'SERVICE_UNAVAILABLE', message: 'Sin datos de viajes disponibles' },
+        };
+      }
       return {
         content: [
           {
             type: 'text',
-            text: `Consolidado Local: ${fallbackViajes.length} viajes encontrados.\n\n💡 Instrucción de acción: Usa consultar_gps para telemetría satelital en vivo.`,
+            text: `Última sincronización (ControlT no respondió en vivo): ${snapshot.length} viajes vigentes.\n\n💡 Instrucción de acción: Usa consultar_gps para telemetría satelital en vivo.`,
           },
         ],
         structuredContent: {
-          metricas: dataStore.getMetricas(),
-          viajes: fallbackViajes.slice(0, limite),
+          fuente: 'SNAPSHOT_MYSQL',
+          metricas: calcularMetricas(snapshot, [], 0),
+          viajes: snapshot.slice(0, limite),
           instruccionSiguienteAccion: 'Usa consultar_gps con la placa para telemetría en vivo.',
         },
       };
@@ -764,17 +777,17 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
         console.warn('[MCP] Fallback en consultar_alarmas:', err.message);
       }
 
-      const localAlarmas = dataStore.getAlarmas(prioridad, true);
+      // Sin datos de ejemplo: la cola de ControlT llegó vacía o el servicio no respondió
       return {
         content: [
           {
             type: 'text',
-            text: `Alarmas Locales: ${localAlarmas.length} pendientes.\n\n💡 Instrucción de acción: Usa atender_alarma para resolver una alarma pendiente.`,
+            text: 'ControlT no reporta alarmas pendientes en este momento (o el servicio no respondió).\n\n💡 Instrucción de acción: Si esperabas alarmas, reintenta consultar_alarmas en unos minutos. No inventes datos.',
           },
         ],
         structuredContent: {
-          alarmas: localAlarmas,
-          instruccionSiguienteAccion: 'Usa atender_alarma con alarmaId para atender.',
+          alarmas: [],
+          instruccionSiguienteAccion: 'Reintenta consultar_alarmas en unos minutos.',
         },
       };
     }
@@ -1063,8 +1076,6 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
         verificado = isSuccess;
       }
 
-      // Actualizar estado en Datastore local también
-      dataStore.atenderAlarma(String(alarmaId), novedad, comentario, `MCP (${opUser})`);
 
       const durationMs = Date.now() - executionStartTime;
 
@@ -1185,7 +1196,6 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
         console.error('[MCP Batch] Error en atención de lote:', err.message);
       }
 
-      dataStore.atenderLoteATiempo(`MCP Batch (${opUser})`);
 
       const durationMs = Date.now() - executionStartTime;
       await recordMcpAudit({

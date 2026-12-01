@@ -1,5 +1,13 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
-import { dataStore } from './data-store';
+import {
+  atenderAlarmaReal,
+  atenderLoteATiempoReal,
+  obtenerAlarmasPendientes,
+  obtenerHistorial,
+  obtenerMetricas,
+  obtenerViajesMySql,
+  SQL_VIAJES_VIGENTES,
+} from './fleet-repository';
 import { getMySqlPool, registrarAuditoriaDB } from './db';
 import { ChatMessage } from '@/types';
 import { cleanAndFormatAIText } from './format-utils';
@@ -323,60 +331,24 @@ export class AIService {
   /**
    * Ejecuta una herramienta localmente cuando el LLM lo solicita
    */
-  private async executeTool(name: string, args: Record<string, any>): Promise<{ data: any; actionTaken?: any }> {
+  private async executeTool(name: string, args: Record<string, any>, usuario?: string): Promise<{ data: any; actionTaken?: any }> {
     switch (name) {
       case 'obtener_metricas_trafico': {
-        const pool = getMySqlPool();
-        if (pool) {
-          try {
-            const [rows]: any = await pool.execute(
-              `SELECT 
-                COUNT(*) as total,
-                SUM(CASE WHEN semaforo_eta = 'A_TIEMPO' THEN 1 ELSE 0 END) as aTiempo,
-                SUM(CASE WHEN semaforo_eta = 'TARDE' THEN 1 ELSE 0 END) as tarde,
-                SUM(CASE WHEN semaforo_eta = 'TOLERANCIA' THEN 1 ELSE 0 END) as tolerancia,
-                SUM(CASE WHEN semaforo_eta = 'SIN_CALCULO' THEN 1 ELSE 0 END) as sinCalculo
-               FROM viajes`
-            );
-            const m = rows[0] || {};
-            return {
-              data: {
-                totalViajes: Number(m.total || 0),
-                aTiempo: Number(m.aTiempo || 0),
-                tarde: Number(m.tarde || 0),
-                tolerancia: Number(m.tolerancia || 0),
-                sinCalculo: Number(m.sinCalculo || 0),
-              },
-            };
-          } catch (e) {
-            // fallback al datastore
-          }
+        // Métricas reales: viajes (ControlT o snapshot vigente) + alarmas pendientes en vivo
+        const { metricas, fuenteViajes, alarmasDisponibles } = await obtenerMetricas();
+        if (fuenteViajes === 'SIN_DATOS') {
+          return { data: { error: 'Sin datos de viajes actualizados: ControlT no respondió y no hay sincronización reciente.' } };
         }
-        return { data: dataStore.getMetricas() };
+        return { data: { ...metricas, fuenteViajes, alarmasDisponibles } };
       }
 
       case 'listar_alarmas': {
         const prioridad = args.prioridad || 'TODAS';
-        if (controltClient.isConfigured()) {
-          try {
-            const live = await controltClient.getAlarmsToAttend(50, 1);
-            const raw = live?.result || live?.data?.records || [];
-            const mapped = raw.map((a: any) => ({
-              id: String(a.id_monitoring_orders_alarm || a.id_monitoring_order_alarm || a.idAlarm || a.id),
-              prioridad: String(a.priority || a.priorityName || 'ALTA').toUpperCase().includes('CRIT') ? 'CRITICA' : 'ALTA',
-              evento: a.alarm_name || a.eventName || 'LLAMADA DE SEGUIMIENTO',
-              nroViaje: a.trip_number || a.tripNumber || 'N/A',
-              placa: a.license_plate || a.vehiclePlate || 'N/A',
-              conductor: a.driver_name || a.driverName || 'Sin conductor',
-              ubicacion: a.address || a.current_address_location || 'En ruta',
-              velocidadKmh: Number(a.speed || 0),
-            }));
-
-            const filtradas = prioridad === 'TODAS' ? mapped : mapped.filter((a: any) => a.prioridad === prioridad);
-            return { data: filtradas.slice(0, 15) };
-          } catch (e) {}
+        const { alarmas, disponible } = await obtenerAlarmasPendientes(prioridad);
+        if (!disponible) {
+          return { data: { error: 'Sin conexión con ControlT: no es posible listar las alarmas pendientes en este momento.' } };
         }
-        return { data: dataStore.getAlarmas(prioridad, true).slice(0, 15) };
+        return { data: alarmas.slice(0, 15) };
       }
 
       case 'contar_vehiculos_estadisticas': {
@@ -396,10 +368,10 @@ export class AIService {
 
         if (pool) {
           try {
-            const [flotaRows]: any = await pool.execute(`SELECT COUNT(*) as total FROM viajes`);
+            const [flotaRows]: any = await pool.execute(`SELECT COUNT(*) as total FROM viajes WHERE ${SQL_VIAJES_VIGENTES}`);
             totalFlota = Number(flotaRows[0]?.total || 0);
 
-            let whereClause = ` WHERE 1=1`;
+            let whereClause = ` WHERE ${SQL_VIAJES_VIGENTES}`;
             const params: any[] = [];
 
             if (filtroSemaforo !== 'TODOS') {
@@ -471,28 +443,6 @@ export class AIService {
           }
         }
 
-        if (totalFlota === 0) {
-          let local = dataStore.getViajes('TODOS');
-          totalFlota = local.length;
-          let filtrados = [...local];
-          if (filtroSemaforo !== 'TODOS') filtrados = filtrados.filter(v => v.semaforoETA === filtroSemaforo);
-          if (filtroVelocidad === 'EN_MOVIMIENTO') filtrados = filtrados.filter(v => (v.velocidadKmh || 0) > 0);
-          else if (filtroVelocidad === 'DETENIDO') filtrados = filtrados.filter(v => (v.velocidadKmh || 0) === 0);
-          if (minAvance !== undefined) filtrados = filtrados.filter(v => (v.porcentajeRuta || 0) >= minAvance);
-          if (maxAvance !== undefined) filtrados = filtrados.filter(v => (v.porcentajeRuta || 0) <= maxAvance);
-          if (cliente) filtrados = filtrados.filter(v => (v.cliente || '').toLowerCase().includes(cliente.toLowerCase()));
-          totalCoincidentes = filtrados.length;
-          ejemplos = filtrados.slice(0, 3).map(v => ({
-            placa: v.placa,
-            conductor: v.conductor,
-            cliente: v.cliente,
-            velocidad_kmh: v.velocidadKmh,
-            porcentaje_ruta: v.porcentajeRuta,
-            semaforo_eta: v.semaforoETA,
-            ubicacion: v.ubicacion,
-          }));
-        }
-
         const porcentaje = totalFlota > 0 ? ((totalCoincidentes / totalFlota) * 100).toFixed(1) + '%' : '0%';
 
         return {
@@ -537,7 +487,7 @@ export class AIService {
 
         if (pool) {
           try {
-            let whereClause = ` WHERE 1=1`;
+            let whereClause = ` WHERE ${SQL_VIAJES_VIGENTES}`;
             const params: any[] = [];
 
             if (filtro !== 'TODOS') {
@@ -621,206 +571,67 @@ export class AIService {
           } catch (e) {}
         }
 
-        let local = dataStore.getViajes(filtro);
-        if (filtroVelocidad === 'EN_MOVIMIENTO') {
-          local = local.filter(v => (v.velocidadKmh || 0) > 0);
-        } else if (filtroVelocidad === 'DETENIDO') {
-          local = local.filter(v => (v.velocidadKmh || 0) === 0);
-        }
-
-        if (minAvance !== undefined) {
-          local = local.filter(v => (v.porcentajeRuta || 0) >= minAvance);
-        }
-        if (maxAvance !== undefined) {
-          local = local.filter(v => (v.porcentajeRuta || 0) <= maxAvance);
-        }
-
-        if (busqueda) {
-          local = local.filter(v =>
-            v.placa.toLowerCase().includes(busqueda) ||
-            v.conductor.toLowerCase().includes(busqueda) ||
-            v.nroViaje.includes(busqueda) ||
-            (v.cliente && v.cliente.toLowerCase().includes(busqueda))
-          );
-        }
-
-        const total = local.length;
-        const totalPaginas = Math.max(1, Math.ceil(total / limite));
-        const hayMas = pagina < totalPaginas;
-        const pageItems = local.slice(offset, offset + limite);
-
+        // Sin fallback a datos de ejemplo: si el snapshot MySQL no está disponible no hay viajes que listar.
         return {
           data: {
-            totalEncontrados: total,
+            totalEncontrados: 0,
             paginaActual: pagina,
-            totalPaginas,
+            totalPaginas: 1,
             limitePorPagina: limite,
-            hayMas,
+            hayMas: false,
             filtroVelocidad,
             filtroSemaforo: filtro,
-            minPorcentajeAvance: minAvance,
-            maxPorcentajeAvance: maxAvance,
-            busqueda: args.busqueda || undefined,
-            proximaPagina: hayMas ? pagina + 1 : null,
-            viajes: pageItems,
+            viajes: [],
+            aviso: 'Sin datos de viajes actualizados (ControlT/MySQL no disponibles en este momento).',
           },
-          actionTaken: hayMas ? {
-            type: 'PAGINATION_AVAILABLE',
-            summary: `Página ${pagina} de ${totalPaginas} (${total} viajes encontrados)`,
-            affectedCount: pageItems.length,
-            pagination: {
-              busqueda: args.busqueda || '',
-              filtroSemaforo: filtro,
-              filtroVelocidad,
-              minPorcentajeAvance: minAvance,
-              maxPorcentajeAvance: maxAvance,
-              paginaActual: pagina,
-              proximaPagina: pagina + 1,
-              total,
-              totalPaginas,
-            },
-          } : undefined,
         };
       }
 
       case 'atender_alarma_individual': {
-        const { alarmaId, nroViaje, placa, novedad, comentario } = args;
-        const nov = novedad || 'En ruta sin novedad alguna';
-        const com = comentario || 'Vehículo en tránsito normal. Ruta sin novedad alguna.';
-
-        let liveRes: any = null;
-        const live = controltClient.isConfigured();
-        if (live) {
-          try {
-            liveRes = await controltClient.attendAlarm({
-              idMonitoringOrdersAlarm: alarmaId,
-              numberTrip: nroViaje,
-              licensePlate: placa,
-              noveltySelected: 1,
-              comment: com,
-            });
-          } catch (e) {}
-
-          if (isDuplicateAttend(liveRes)) {
-            return {
-              data: { status: 'DUPLICADA', alarmaId, placa, nroViaje, mensaje: liveRes.error },
-            };
-          }
-        }
-
-        const exitoso = live ? isAttendSuccess(liveRes) : true;
-        if (exitoso) dataStore.atenderAlarma(alarmaId, nov, com, 'Agente IA LLM');
-
-        await registrarAuditoriaDB({
-          alarmaId: String(alarmaId),
-          nroViaje: String(nroViaje),
-          placa: String(placa),
-          novedad: nov,
-          comentario: com,
-          canalOrigen: 'WEB_APP',
-          usuarioOrigen: 'Agente LLM',
-          exitoso,
+        const { alarmaId, nroViaje, placa, comentario } = args;
+        const r = await atenderAlarmaReal({
+          alarmaId: alarmaId ? String(alarmaId) : undefined,
+          nroViaje: nroViaje ? String(nroViaje) : undefined,
+          placa: placa ? String(placa) : undefined,
+          comentario: comentario || undefined,
+          usuario: usuario || 'Agente LLM',
+          canal: 'WEB_APP',
         });
 
-        if (!exitoso) {
-          return {
-            data: {
-              status: 'ERROR',
-              alarmaId,
-              placa,
-              nroViaje,
-              mensaje: `ControlT no confirmó la atención de la alarma ${alarmaId}. ${liveRes?.error || 'Verifica en la plataforma.'}`,
-            },
-          };
+        if (r.estado !== 'OK') {
+          const status = r.estado === 'FALLIDA' ? 'ERROR' : r.estado;
+          return { data: { status, alarmaId, placa, nroViaje, mensaje: r.mensaje } };
         }
 
+        const a = r.alarma;
         return {
-          data: { status: 'OK', alarmaId, placa, nroViaje, mensaje: 'Alarma atendida y registrada en MySQL' },
+          data: { status: 'OK', alarmaId: a.id, placa: a.placa, nroViaje: a.nroViaje, mensaje: 'Alarma atendida en ControlT y registrada en auditoría' },
           actionTaken: {
             type: 'ATTEND_SINGLE',
-            summary: `Alarma ${alarmaId} de placa ${placa} atendida`,
-            details: { alarmaId, nroViaje, placa, comentario: com },
+            summary: `Alarma ${a.id} de placa ${a.placa} atendida`,
+            details: { alarmaId: a.id, nroViaje: a.nroViaje, placa: a.placa, comentario: a.comentarioRegistrado },
           },
         };
       }
 
       case 'atender_alarmas_en_lote_a_tiempo': {
-        let atendidas: any[] = [];
-        let intentoEnVivo = false;
-
-        if (controltClient.isConfigured()) {
-          try {
-            const live = await controltClient.getAlarmsToAttend(100, 1);
-            const raw = live?.result || live?.data?.records || [];
-            const candidatas = raw.filter((a: any) => {
-              const snp = String(a.state_next_point || a.stateNextPoint || '');
-              const desc = String(a.description_state_next_point || '').toUpperCase();
-              const ev = String(a.alarm_name || a.eventName || '').toUpperCase();
-              return (snp === '1' || desc.includes('A TIEMPO')) && ev.includes('SEGUIMIENTO');
-            });
-
-            const lote = candidatas.slice(0, 5);
-            intentoEnVivo = lote.length > 0;
-            await Promise.all(
-              lote.map(async (c: any) => {
-                const aId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm || c.id;
-                const trip = c.trip_number || c.tripNumber || 'N/A';
-                const plate = c.license_plate || c.vehiclePlate || 'N/A';
-                const speed = c.speed || 0;
-                const address = c.address || c.current_address_location || 'En ruta';
-                const driver = c.driver_name || c.driverName || 'Sin conductor';
-                const client = c.company_customer_name || c.customerName || 'General';
-                const comment = `Vehículo en tránsito normal a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
-
-                try {
-                  const resp = await controltClient.attendAlarm({
-                    idMonitoringOrdersAlarm: aId,
-                    numberTrip: trip,
-                    licensePlate: plate,
-                    noveltySelected: 1,
-                    comment,
-                    address,
-                  });
-                  if (isDuplicateAttend(resp)) return;
-                  const ok = isAttendSuccess(resp);
-
-                  await registrarAuditoriaDB({
-                    alarmaId: String(aId),
-                    nroViaje: trip,
-                    placa: plate,
-                    novedad: 'En ruta sin novedad alguna',
-                    comentario: comment,
-                    canalOrigen: 'WEB_APP',
-                    usuarioOrigen: 'Agente LLM Lote',
-                    exitoso: ok,
-                  });
-                  if (!ok) return;
-
-                  atendidas.push({
-                    placa: plate,
-                    nroViaje: trip,
-                    conductor: driver,
-                    cliente: client,
-                    ubicacion: address,
-                    velocidadKmh: speed,
-                    alarmaId: aId,
-                    comentario: comment,
-                  });
-                } catch (e: any) {
-                  console.error(`Error atendiendo ${plate}:`, e.message);
-                }
-              })
-            );
-          } catch (e) {}
+        const lote = await atenderLoteATiempoReal({ usuario: usuario || 'Agente LLM Lote', canal: 'WEB_APP', limite: 5 });
+        if (!lote.disponible) {
+          return { data: { status: 'SIN_CONEXION', mensaje: 'Sin conexión con ControlT: no se atendió ninguna alarma.' } };
         }
-
-        if (atendidas.length === 0 && !intentoEnVivo) {
-          const localBatch = dataStore.atenderLoteATiempo('Agente LLM Lote');
-          atendidas = localBatch.atendidas;
-        }
+        const atendidas = lote.atendidas.map((a) => ({
+          placa: a.placa,
+          nroViaje: a.nroViaje,
+          conductor: a.conductor,
+          cliente: a.cliente,
+          ubicacion: a.ubicacion,
+          velocidadKmh: a.velocidadKmh,
+          alarmaId: a.id,
+          comentario: a.comentarioRegistrado,
+        }));
 
         return {
-          data: { status: 'OK', totalAtendidas: atendidas.length, atendidas },
+          data: { status: 'OK', totalAtendidas: atendidas.length, atendidas, rechazadasPorControlT: lote.fallidas.length, enAtencionPorOtroCanal: lote.duplicadas.length },
           actionTaken: {
             type: 'ATTEND_BATCH',
             summary: `Se atendieron ${atendidas.length} alarmas en lote`,
@@ -831,22 +642,8 @@ export class AIService {
       }
 
       case 'consultar_historial_auditoria': {
-        const pool = getMySqlPool();
         const limite = Math.min(Number(args.limite) || 10, 20);
-
-        if (pool) {
-          try {
-            const [rows]: any = await pool.execute(
-              `SELECT alarma_id, nro_viaje, placa, novedad_aplicada, comentario, canal_origen, created_at 
-               FROM atenciones_auditoria 
-               ORDER BY id DESC LIMIT ?`,
-              [limite]
-            );
-            return { data: rows };
-          } catch (e) {}
-        }
-
-        return { data: dataStore.getHistorial().slice(0, limite) };
+        return { data: await obtenerHistorial(limite) };
       }
 
       case 'consultar_posicion_gps': {
@@ -860,8 +657,8 @@ export class AIService {
           } catch (e) {}
         }
 
-        // Fallback a viajes locales/MySQL
-        const v = dataStore.getViajes('TODOS').find(x => x.placa.toUpperCase() === placa);
+        // Fallback: última posición sincronizada (snapshot MySQL vigente)
+        const v = (await obtenerViajesMySql('TODOS')).find(x => x.placa.toUpperCase() === placa);
         if (v) {
           return {
             data: {
@@ -901,7 +698,7 @@ export class AIService {
           } catch (e) {}
         }
 
-        return { data: dataStore.getHistorial().slice(0, limite) };
+        return { data: await obtenerHistorial(limite) };
       }
 
       default:
@@ -912,7 +709,11 @@ export class AIService {
   /**
    * Procesa el mensaje con el LLM (OpenAI o Gemini) usando Function Calling
    */
-  public async chat(userInput: string, conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = []): Promise<ChatMessage | null> {
+  public async chat(
+    userInput: string,
+    conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [],
+    usuario?: string
+  ): Promise<ChatMessage | null> {
     const config = this.getEndpointAndHeaders();
     if (!config) return null;
 
@@ -990,7 +791,7 @@ export class AIService {
             fnArgs = JSON.parse(toolCall.function.arguments || '{}');
           } catch (e) {}
 
-          const { data: toolOutput, actionTaken } = await this.executeTool(fnName, fnArgs);
+          const { data: toolOutput, actionTaken } = await this.executeTool(fnName, fnArgs, usuario);
           if (actionTaken) lastActionTaken = actionTaken;
 
           messages.push({

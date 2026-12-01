@@ -112,10 +112,8 @@ Auto_trafico-CT/
 │   ├── report-generator.ts            <-- Generador de reportes tabulares y paginación rápida
 │   ├── ai-service.ts                  <-- Servicio OpenAI/Gemini con Function Calling
 │   ├── telegram-service.ts            <-- Envío de mensajes, documentos y broadcast sanitizado
-│   ├── data-store.ts                  <-- Almacén singleton en memoria / sincronizador
+│   ├── fleet-repository.ts            <-- Única fuente de datos reales (ControlT / snapshot MySQL / auditoría)
 │   └── traffic-agent.ts               <-- Orquestador de intenciones y acciones
-├── mcp/
-│   └── server.ts                      <-- Servidor MCP Stdio para clientes locales
 ├── GUIA_EXTRACCION_APIS_CONTROLT_NOTEBOOKLM.md <-- Guía pedagógica para Google NotebookLM
 └── types/
     └── index.ts                       <-- Tipos TypeScript
