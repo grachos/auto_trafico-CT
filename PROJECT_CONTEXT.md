@@ -86,7 +86,7 @@ Auto_trafico-CT/
 │   │   │   └── attend/route.ts        <-- API para atender individual o batch
 │   │   ├── telegram/
 │   │   │   ├── setup/route.ts         <-- Configuración automática del Webhook
-│   │   │   └── webhook/route.ts       <-- Webhook del Bot (autenticado con /login, /seguimiento, /alertas)
+│   │   │   └── webhook/route.ts       <-- Webhook del Bot (vinculado con /vincular, /seguimiento, /alertas)
 │   │   ├── webhook/route.ts           <-- Webhook Meta WhatsApp / Instagram
 │   │   ├── health/route.ts            <-- Diagnóstico general de servicios
 │   │   ├── mcp/route.ts               <-- Servidor MCP con bloqueo de auth y tools/call
@@ -127,8 +127,8 @@ Auto_trafico-CT/
 
 Cada canal valida la identidad del operador contra ControlT:
 - **Web App:** `POST /api/auth/login` $\rightarrow$ Cookie segura `ct_session_token` $\rightarrow$ MySQL `usuarios_controlt_sesiones`.
-- **Telegram Bot:** Comando `/login <usuario> <contraseña>` vincula el `chatId` del operador.
-- **WhatsApp:** Mismo patrón vía webhook `/login <usuario> <contraseña>`.
+- **Telegram Bot:** Código de un solo uso generado en `/vincular` (`/vincular XXXX-XXXX` o enlace `t.me/<bot>?start=`) vincula el `chatId` del operador.
+- **WhatsApp:** Mismo patrón: `/vincular XXXX-XXXX`.
 - **ChatGPT / MCP:**
   - *Vía Chat:* Bloqueo estricto que instruye al modelo a solicitar credenciales y llamar a `controlt_login`.
   - *Vía OAuth 2.0:* Ventana de login en `/oauth/authorize` con token canjeado en `/oauth/token`.

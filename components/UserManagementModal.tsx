@@ -13,6 +13,7 @@ interface UserRecord {
   ultimoLogin: string;
   ultimoCanal: string;
   canalesUsados: string;
+  protegido?: boolean;
 }
 
 interface UserManagementModalProps {
@@ -32,7 +33,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [updatingUser, setUpdatingUser] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const isAdmin = currentUser?.username?.toLowerCase().trim() === 'ggomez@elogia.com.co' || currentUser?.role === 'ADMIN';
+  const isAdmin = currentUser?.role === 'ADMIN';
 
   const fetchUsers = async () => {
     if (!isAdmin) return;
@@ -60,7 +61,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   }, [isOpen]);
 
   const handleToggleStatus = async (user: UserRecord) => {
-    if (user.usuario.toLowerCase().trim() === 'ggomez@elogia.com.co') return;
+    if (user.protegido) return;
 
     const nuevoEstado = user.estado === 'ACTIVO' ? 'INACTIVO' : 'ACTIVO';
     setUpdatingUser(user.usuario);
@@ -98,7 +99,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   const handleRoleChange = async (user: UserRecord, nuevoRol: 'ADMIN' | 'OPERADOR') => {
-    if (user.usuario.toLowerCase().trim() === 'ggomez@elogia.com.co') return;
+    if (user.protegido) return;
 
     setUpdatingUser(user.usuario);
     setFeedback(null);
@@ -285,7 +286,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredUsers.map(u => {
-                    const isMainAdmin = u.usuario.toLowerCase().trim() === 'ggomez@elogia.com.co';
+                    const isMainAdmin = Boolean(u.protegido);
                     const isUpdating = updatingUser === u.usuario;
 
                     return (

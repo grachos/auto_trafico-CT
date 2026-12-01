@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Radio, RefreshCw, User, LogOut, Users, MessageSquareCode, ShieldCheck, Activity, Lock, Bell, KeyRound } from 'lucide-react';
+import { Radio, RefreshCw, User, LogOut, Users, MessageSquareCode, ShieldCheck, Activity, Lock, Bell, KeyRound, Smartphone } from 'lucide-react';
 
 interface NavbarProps {
   autopilot: boolean;
@@ -32,7 +32,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenUserManagement,
 }) => {
   const isAdmin =
-    currentUser?.username?.toLowerCase().trim() === 'ggomez@elogia.com.co' ||
     currentUser?.role === 'ADMIN' ||
     currentUser?.rol === 'ADMIN';
 
@@ -97,7 +96,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   ? 'bg-[#E8EFE9]/80 text-[#263028] border-[#758F79]/40'
                   : 'bg-slate-50 text-slate-500 border-slate-200'
               }`}
-              title="Atención de llamadas de seguimiento gestionada por el administrador (ggomez@elogia.com.co)"
+              title="Atención de llamadas de seguimiento gestionada por administradores"
             >
               <Lock className="w-3 h-3 text-slate-400" />
               <Activity className={`w-3.5 h-3.5 ${autopilot ? 'text-[#5F7663]' : 'text-slate-400'}`} />
@@ -127,7 +126,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   ? 'bg-rose-50/80 text-rose-900 border-rose-200'
                   : 'bg-slate-50 text-slate-500 border-slate-200'
               }`}
-              title="Alertas críticas gestionadas por el administrador (ggomez@elogia.com.co)"
+              title="Alertas críticas gestionadas por administradores"
             >
               <Lock className="w-3 h-3 text-slate-400" />
               <Bell className={`w-3.5 h-3.5 ${alertasActivas ? 'text-rose-600' : 'text-slate-400'}`} />
@@ -156,6 +155,16 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <KeyRound className="w-3.5 h-3.5 text-[#5F7663]" />
             <span className="hidden sm:inline">Conector MCP</span>
+          </Link>
+
+          {/* Vincular Telegram / WhatsApp (código de un solo uso) */}
+          <Link
+            href="/vincular"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-[#D2DFD4] text-[#263028] hover:bg-[#F5F8F5] transition-all shadow-2xs"
+            title="Vincular Telegram o WhatsApp sin contraseña"
+          >
+            <Smartphone className="w-3.5 h-3.5 text-[#5F7663]" />
+            <span className="hidden sm:inline">Vincular chat</span>
           </Link>
 
           {/* Copiloto ToCIE (Chat Operativo) */}

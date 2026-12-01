@@ -61,7 +61,7 @@ export class TrafficAgent {
           `• \`/alertas off\` — Pausa las notificaciones de alertas.\n` +
           `• \`/estado\` (o \`/cron\`) — Diagnóstico del cron de Hostinger y salud del sistema.\n\n` +
           `👤 **SESIÓN Y CUENTA:**\n` +
-          `• \`/login <usuario> <clave>\` — Vincular tu cuenta de ControlT.\n` +
+          `• \`/vincular <código>\` — Vincular tu chat (código generado en la web en /vincular).\n` +
           `• \`/perfil\` — Ver usuario conectado actualmente.\n` +
           `• \`/logout\` — Desconectar tu sesión de Telegram.\n\n` +
           `💬 **LENGUAJE NATURAL:**\n` +
@@ -470,7 +470,7 @@ export class TrafficAgent {
           return {
             id: `msg-${Date.now()}`,
             sender: 'agent',
-            text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) tiene autorización para activar el **Piloto Automático** de sincronización continua.\n\n💡 *Como operador, puedes realizar atenciones manuales en cualquier momento escribiendo:*\n👉 *"Atiende las alarmas pendientes"*`,
+            text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo un administrador tiene autorización para activar el **Piloto Automático** de sincronización continua.\n\n💡 *Como operador, puedes realizar atenciones manuales en cualquier momento escribiendo:*\n👉 *"Atiende las alarmas pendientes"*`,
             timestamp: new Date().toLocaleTimeString(),
           };
         }
@@ -490,7 +490,7 @@ export class TrafficAgent {
           return {
             id: `msg-${Date.now()}`,
             sender: 'agent',
-            text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) tiene autorización para pausar el **Piloto Automático**.`,
+            text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo un administrador tiene autorización para pausar el **Piloto Automático**.`,
             timestamp: new Date().toLocaleTimeString(),
           };
         }

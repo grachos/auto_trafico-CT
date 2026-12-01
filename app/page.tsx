@@ -122,7 +122,7 @@ export default function Home() {
 
   // Conmutar el Piloto de Seguimiento globalmente en MySQL (Solo Administrador)
   const handleToggleAutopilot = async () => {
-    const isAdmin = currentUser?.username?.toLowerCase().trim() === 'ggomez@elogia.com.co' || currentUser?.rol === 'ADMIN';
+    const isAdmin = currentUser?.rol === 'ADMIN';
     if (!isAdmin) {
       alert('🔒 Solo un administrador tiene permiso para activar o pausar el Piloto de Seguimiento.');
       return;
@@ -155,7 +155,7 @@ export default function Home() {
 
   // Conmutar las Alertas Críticas de Seguridad globalmente en MySQL (Solo Administrador)
   const handleToggleAlertas = async () => {
-    const isAdmin = currentUser?.username?.toLowerCase().trim() === 'ggomez@elogia.com.co' || currentUser?.rol === 'ADMIN';
+    const isAdmin = currentUser?.rol === 'ADMIN';
     if (!isAdmin) {
       alert('🔒 Solo un administrador tiene permiso para activar o pausar las Alertas Críticas.');
       return;
