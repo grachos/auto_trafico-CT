@@ -242,7 +242,7 @@ export async function POST(request: Request) {
     //    "/vincular XXXX-XXXX" o "/start XXXXXXXX" (enlace directo t.me/<bot>?start=...)
     const vincMatch = userText.match(/^\/(?:vincular|start)(?:@\w+)?\s+([A-Za-z0-9-]{6,20})$/i);
     if (vincMatch) {
-      const datos = await canjearCodigoVinculacion(vincMatch[1], 'TELEGRAM');
+      const datos = await canjearCodigoVinculacion(vincMatch[1], 'TELEGRAM', String(chatId));
       if (!datos) {
         await telegramService.sendMessage(
           chatId,
