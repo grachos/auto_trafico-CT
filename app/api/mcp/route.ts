@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '../../../lib/controlt-service';
+import { safeEqual } from '../../../lib/auth-guard';
+import { getUsuarioSistemaPorDefecto } from '../../../lib/admin-config';
 import { dataStore } from '../../../lib/data-store';
 import {
   registrarAuditoriaDB,
@@ -295,8 +297,8 @@ async function resolveCaller(request: Request): Promise<CallerContext> {
 
   // 1. Static Admin Bearer Check (curl / diagnostics / Claude Code)
   const adminKey = (process.env.MCP_ADMIN_API_KEY || '').replace(/^["']|["']$/g, '').trim();
-  if (adminKey && token === adminKey) {
-    const customUser = request.headers.get('x-controlt-user') || 'ggomez@elogia.com.co';
+  if (adminKey && safeEqual(token, adminKey)) {
+    const customUser = request.headers.get('x-controlt-user') || getUsuarioSistemaPorDefecto();
     return {
       isAuthorized: true,
       isAdmin: true,

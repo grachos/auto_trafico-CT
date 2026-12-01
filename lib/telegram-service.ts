@@ -31,6 +31,40 @@ export class TelegramService {
     return Boolean(this.botToken);
   }
 
+  private botUsernameCache: string | null = null;
+
+  /** Nombre de usuario del bot (para enlaces t.me). Usa TELEGRAM_BOT_USERNAME o consulta getMe. */
+  public async getBotUsername(): Promise<string | null> {
+    const fromEnv = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '').trim();
+    if (fromEnv) return fromEnv;
+    if (this.botUsernameCache) return this.botUsernameCache;
+    if (!this.botToken) return null;
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${this.botToken}/getMe`);
+      const json = await res.json();
+      this.botUsernameCache = json?.result?.username || null;
+      return this.botUsernameCache;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Borra un mensaje del chat (p. ej. si el usuario envió su contraseña por error). */
+  public async deleteMessage(chatId: number | string, messageId: number): Promise<boolean> {
+    if (!this.botToken || !messageId) return false;
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${this.botToken}/deleteMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      });
+      const json = await res.json();
+      return Boolean(json?.ok);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Envía un mensaje de texto formateado con Markdown/HTML y teclado opcional
    */

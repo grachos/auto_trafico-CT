@@ -12,6 +12,7 @@ import {
   setConfiguracion,
   obtenerUltimasAlertasCriticas,
   esUsuarioAdmin,
+  canjearCodigoVinculacion,
 } from '@/lib/db';
 import { getVehiclesPaginatedDirect, getVehiclesForReport, buildHtmlReport } from '@/lib/report-generator';
 import { controltClient } from '@/lib/controlt-service';
@@ -91,7 +92,7 @@ export async function POST(request: Request) {
       if (!session.autenticado || !session.usuario) {
         await telegramService.sendMessage(
           chatId,
-          '🔒 *Acceso Restringido*\n\nDebes identificarte primero con tus credenciales de ControlT:\n`/login <usuario> <contraseña>`'
+          '🔒 *Acceso Restringido*\n\nVincula primero este chat desde el tablero web en /vincular (código de un solo uso).'
         );
         return NextResponse.json({ ok: true });
       }
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
         await cerrarSesionUsuario('TELEGRAM', String(chatId));
         await telegramService.sendMessage(
           chatId,
-          `❌ *Acceso Suspendido*\n\nTu usuario (\`${session.usuario}\`) se encuentra **INACTIVO** en la plataforma.\nComunícate con el administrador (\`ggomez@elogia.com.co\`) para solicitar activación.`
+          `❌ *Acceso Suspendido*\n\nTu usuario (\`${session.usuario}\`) se encuentra **INACTIVO** en la plataforma.\nComunícate con un administrador de la plataforma para solicitar activación.`
         );
         return NextResponse.json({ ok: true });
       }
@@ -199,11 +200,11 @@ export async function POST(request: Request) {
           `📊 **${title}** (${vehicles.length} vehículos)\nArchivo de tabla completa interactiva. Puedes abrirlo en cualquier navegador en tu celular o PC e imprimirlo como PDF.`
         );
       } else if (data === 'cmd_toggle_piloto') {
-        const isAdmin = session.usuario?.toLowerCase().trim() === 'ggomez@elogia.com.co';
+        const isAdmin = session.usuario ? await esUsuarioAdmin(session.usuario) : false;
         if (!isAdmin) {
           await telegramService.sendMessage(
             chatId,
-            `🔒 *Permiso Denegado*\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) tiene autorización para cambiar el modo del Piloto Automático.`
+            `🔒 *Permiso Denegado*\n\nSolo un administrador tiene autorización para cambiar el modo del Piloto Automático.`
           );
           return NextResponse.json({ ok: true });
         }
@@ -235,83 +236,87 @@ export async function POST(request: Request) {
     // Verificar si el usuario ya está autenticado en Telegram
     const session = await verificarSesionUsuario('TELEGRAM', String(chatId));
 
-    // A. Comando para Iniciar Sesión con ControlT: /login <usuario> <contraseña>
-    const loginMatch = userText.match(/^\/login(?:\s+(\S+)\s+(.+))?$/i);
-    if (loginMatch) {
-      const u = loginMatch[1]?.trim();
-      const p = loginMatch[2]?.trim();
+    const appUrlBase = (process.env.NEXT_PUBLIC_APP_URL || 'https://auto-trafico-ct.vercel.app').replace(/\/+$/, '');
 
-      if (!u || !p) {
+    // A. Vinculación con código de un solo uso generado en la web:
+    //    "/vincular XXXX-XXXX" o "/start XXXXXXXX" (enlace directo t.me/<bot>?start=...)
+    const vincMatch = userText.match(/^\/(?:vincular|start)(?:@\w+)?\s+([A-Za-z0-9-]{6,20})$/i);
+    if (vincMatch) {
+      const datos = await canjearCodigoVinculacion(vincMatch[1], 'TELEGRAM');
+      if (!datos) {
         await telegramService.sendMessage(
           chatId,
-          `ℹ️ *Formato de Inicio de Sesión:*\n\nEscribe el comando seguido de tu usuario y contraseña de ControlT:\n\n👉 \`/login <tu_usuario> <tu_contraseña>\`\n\n*Ejemplo:*\n\`/login operador@empresa.com Clave2026*\``
+          `❌ *Código inválido o vencido.*\n\nGenera uno nuevo en ${appUrlBase}/vincular (vence en 10 minutos y es de un solo uso).`
         );
         return NextResponse.json({ ok: true });
       }
 
-      // Validar contra ControlT OAuth
-      const authResult = await controltClient.authenticateUser(u, p);
-      if (authResult.success) {
-        // Verificar estado de autorización del usuario en la plataforma
-        const estadoGlobal = await verificarORegistrarUsuarioGlobal({
-          usuario: u,
-          nombre: authResult.userName || userName,
-          canal: 'TELEGRAM',
-        });
-
-        if (estadoGlobal.estado === 'INACTIVO') {
-          await telegramService.sendMessage(
-            chatId,
-            `❌ *Acceso Denegado*\n\nTu usuario de ControlT (\`${u}\`) se encuentra **INACTIVO** en la plataforma.\n\nComunícate con el administrador (\`ggomez@elogia.com.co\`) para solicitar activación.`
-          );
-          return NextResponse.json({ ok: true });
-        }
-
-        await registrarSesionUsuario({
-          usuario: u,
-          canal: 'TELEGRAM',
-          identificador: String(chatId),
-          token: authResult.token,
-          nombre: authResult.userName || userName,
-        });
-
-        const welcomeText =
-          `✅ *¡Autenticación Exitosa con ControlT!* 🚛\n\n` +
-          `Bienvenido(a) *${authResult.userName || u}*. Tu cuenta ha sido validada y vinculada a Telegram.\n\n` +
-          `Ya puedes monitorear la flota, consultar viajes y atender alarmas con lenguaje natural o usando los botones rápidos:`;
-
-        const keyboard = [
-          [
-            { text: '⚡ Atender Alarmas a Tiempo', callback_data: 'cmd_atender_lote' },
-            { text: '📊 Semáforo ETA', callback_data: 'cmd_reporte_eta' },
-          ],
-          [
-            { text: '🚨 Alarmas Críticas', callback_data: 'cmd_criticas' },
-            { text: '🌐 Abrir Dashboard Web', url: 'https://auto-trafico-ct.vercel.app' },
-          ],
-        ];
-
-        await telegramService.sendMessage(chatId, welcomeText, keyboard);
-        return NextResponse.json({ ok: true });
-      } else {
+      const estadoVinc = await verificarEstadoUsuario(datos.usuario);
+      if (estadoVinc.estado === 'INACTIVO') {
         await telegramService.sendMessage(
           chatId,
-          `❌ *Error de Autenticación en ControlT:*\n\n${authResult.error || 'Credenciales incorrectas. Verifica tu usuario y contraseña de ControlT e intenta nuevamente.'}`
+          `❌ *Acceso Denegado*\n\nTu usuario (\`${datos.usuario}\`) se encuentra **INACTIVO** en la plataforma.\nComunícate con un administrador de la plataforma.`
         );
         return NextResponse.json({ ok: true });
       }
+
+      await registrarSesionUsuario({
+        usuario: datos.usuario,
+        canal: 'TELEGRAM',
+        identificador: String(chatId),
+        nombre: datos.nombre,
+      });
+
+      const welcomeText =
+        `✅ *¡Telegram vinculado con éxito!* 🚛\n\n` +
+        `Bienvenido(a) *${datos.nombre}*. Este chat quedó vinculado a tu cuenta \`${datos.usuario}\`.\n\n` +
+        `Ya puedes monitorear la flota, consultar viajes y atender alarmas con lenguaje natural o usando los botones rápidos:`;
+
+      const keyboard = [
+        [
+          { text: '⚡ Atender Alarmas a Tiempo', callback_data: 'cmd_atender_lote' },
+          { text: '📊 Semáforo ETA', callback_data: 'cmd_reporte_eta' },
+        ],
+        [
+          { text: '🚨 Alarmas Críticas', callback_data: 'cmd_criticas' },
+          { text: '🌐 Abrir Dashboard Web', url: appUrlBase },
+        ],
+      ];
+
+      await telegramService.sendMessage(chatId, welcomeText, keyboard);
+      return NextResponse.json({ ok: true });
+    }
+
+    // A2. "/login" con contraseña quedó RETIRADO por seguridad.
+    //     Si el usuario lo envía con credenciales, se borra el mensaje para no dejar la clave en el chat.
+    if (/^\/login\b/i.test(userText)) {
+      const conCredenciales = /^\/login(?:@\w+)?\s+\S+/i.test(userText);
+      let borrado = false;
+      if (conCredenciales && message.message_id) {
+        borrado = await telegramService.deleteMessage(chatId, message.message_id);
+      }
+      await telegramService.sendMessage(
+        chatId,
+        `🔐 *El inicio de sesión con contraseña por chat fue retirado por seguridad.*\n\n` +
+          (conCredenciales
+            ? borrado
+              ? `Eliminé tu mensaje para que tu contraseña no quede en el chat.\n\n`
+              : `⚠️ No pude eliminar tu mensaje: bórralo manualmente y considera cambiar tu contraseña de ControlT.\n\n`
+            : '') +
+          `Para vincular este chat:\n1. Entra a ${appUrlBase}/vincular\n2. Genera tu código\n3. Toca *Abrir Telegram* o envía aquí \`/vincular TU-CODIGO\``
+      );
+      return NextResponse.json({ ok: true });
     }
 
     // B. Si el usuario NO está autenticado en Telegram, bloquear y pedir login
     if (!session.autenticado) {
       const authPrompt =
         `🔒 *Acceso Restringido — Torre de Control ControlT* 🚛\n\n` +
-        `Hola *${userName}*. Para interactuar con el asistente de tráfico en Telegram debes autenticarte con tus credenciales de ControlT.\n\n` +
-        `👉 *Escribe en este chat:*\n` +
-        `\`/login <tu_usuario> <tu_contraseña>\`\n\n` +
-        `*Ejemplo:*\n` +
-        `\`/login operador@empresa.com MiClave123*\`\n\n` +
-        `_Tus credenciales se validan en tiempo real contra los servidores seguros de ControlT Tower._`;
+        `Hola *${userName}*. Para usar el asistente en Telegram vincula este chat a tu cuenta:\n\n` +
+        `1. Inicia sesión en ${appUrlBase}/vincular\n` +
+        `2. Genera tu código de vinculación\n` +
+        `3. Toca *Abrir Telegram* o envía aquí \`/vincular TU-CODIGO\`\n\n` +
+        `_Nunca escribas tu contraseña de ControlT en este chat._`;
 
       await telegramService.sendMessage(chatId, authPrompt);
       return NextResponse.json({ ok: true });
@@ -324,7 +329,7 @@ export async function POST(request: Request) {
         await cerrarSesionUsuario('TELEGRAM', String(chatId));
         await telegramService.sendMessage(
           chatId,
-          `❌ *Acceso Suspendido*\n\nTu usuario de ControlT (\`${session.usuario}\`) ha sido desactivado en la plataforma.\nComunícate con el administrador (\`ggomez@elogia.com.co\`) para solicitar activación.`
+          `❌ *Acceso Suspendido*\n\nTu usuario de ControlT (\`${session.usuario}\`) ha sido desactivado en la plataforma.\nComunícate con un administrador de la plataforma para solicitar activación.`
         );
         return NextResponse.json({ ok: true });
       }
@@ -335,7 +340,7 @@ export async function POST(request: Request) {
       await cerrarSesionUsuario('TELEGRAM', String(chatId));
       await telegramService.sendMessage(
         chatId,
-        `👋 *Sesión cerrada.* Tu cuenta de ControlT (\`${session.usuario}\`) ha sido desconectada de Telegram.\nPara volver a ingresar, usa \`/login\`.`
+        `👋 *Sesión cerrada.* Tu cuenta de ControlT (\`${session.usuario}\`) ha sido desconectada de Telegram.\nPara volver a vincularla, genera un código nuevo en ${appUrlBase}/vincular.`
       );
       return NextResponse.json({ ok: true });
     }
@@ -406,7 +411,7 @@ export async function POST(request: Request) {
         `• \`/alertas on\` — Activa notificaciones inmediatas de seguridad (fuera de ruta, zonas rojas, velocidad).\n` +
         `• \`/alertas off\` — Pausa las notificaciones de alertas.\n\n` +
         `👤 *SESIÓN Y CUENTA:*\n` +
-        `• \`/login <usuario> <clave>\` — Vincular tu cuenta de ControlT.\n` +
+        `• \`/vincular <código>\` — Vincular este chat (código generado en la web en /vincular).\n` +
         `• \`/perfil\` — Ver tu usuario conectado.\n` +
         `• \`/logout\` — Desconectar tu sesión de Telegram.\n\n` +
         `💬 *LENGUAJE NATURAL:*\n` +
@@ -555,7 +560,7 @@ export async function POST(request: Request) {
         if (!isAdmin) {
           await telegramService.sendMessage(
             chatId,
-            `🔒 *Permiso Denegado*\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) tiene autorización para activar el Piloto de Seguimiento.`
+            `🔒 *Permiso Denegado*\n\nSolo un administrador tiene autorización para activar el Piloto de Seguimiento.`
           );
           return NextResponse.json({ ok: true });
         }
@@ -578,7 +583,7 @@ export async function POST(request: Request) {
         if (!isAdmin) {
           await telegramService.sendMessage(
             chatId,
-            `🔒 *Permiso Denegado*\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) tiene autorización para pausar el Piloto de Seguimiento.`
+            `🔒 *Permiso Denegado*\n\nSolo un administrador tiene autorización para pausar el Piloto de Seguimiento.`
           );
           return NextResponse.json({ ok: true });
         }
@@ -599,7 +604,7 @@ export async function POST(request: Request) {
         `📋 *Estado de Automatización ToCIE:*\n\n` +
         `• ⚡ **Piloto de Seguimiento (ControlT):** *${estadoSeguimiento}*\n` +
         `• 🚨 **Monitoreo Crítico (Alertas Telegram):** *${estadoAlertas}*\n\n` +
-        `• **Gestión:** Exclusiva de \`ggomez@elogia.com.co\`\n\n` +
+        `• **Gestión:** Exclusiva de administradores\n\n` +
         `${isAdmin ? '_(Para alternar seguimiento: \\`/seguimiento on\\` o \\`/seguimiento off\\`)_\n_(Para alternar alertas: \\`/alertas on\\` o \\`/alertas off\\`)_' : ''}`
       );
       return NextResponse.json({ ok: true });
@@ -611,7 +616,7 @@ export async function POST(request: Request) {
         if (!isAdmin) {
           await telegramService.sendMessage(
             chatId,
-            `🔒 *Permiso Denegado*\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) puede activar las alertas de seguridad.`
+            `🔒 *Permiso Denegado*\n\nSolo un administrador puede activar las alertas de seguridad.`
           );
           return NextResponse.json({ ok: true });
         }
@@ -628,7 +633,7 @@ export async function POST(request: Request) {
         if (!isAdmin) {
           await telegramService.sendMessage(
             chatId,
-            `🔒 *Permiso Denegado*\n\nSolo el administrador principal (\`ggomez@elogia.com.co\`) puede pausar las alertas de seguridad.`
+            `🔒 *Permiso Denegado*\n\nSolo un administrador puede pausar las alertas de seguridad.`
           );
           return NextResponse.json({ ok: true });
         }

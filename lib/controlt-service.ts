@@ -7,6 +7,7 @@
 import { decryptPassword } from './mcp-crypto';
 import { getMcpCredentials, markMcpUserRequiresReauth } from './mcp-db';
 import { reclamarAtencionAlarma, finalizarAtencionAlarma } from './db';
+import { getUsuarioSistemaPorDefecto } from './admin-config';
 
 interface CachedTokenState {
   token: string | null;
@@ -386,7 +387,7 @@ export class ControlTApiClient {
         .replace(/^["']|["']$/g, '')
         .trim()
     );
-    const operationalUser = params.username || this.getUsername() || 'ggomez@elogia.com.co';
+    const operationalUser = params.username || this.getUsername() || getUsuarioSistemaPorDefecto();
 
     const alarmId = params.idMonitoringOrdersAlarm || params.idAlarm;
     const numberTrip = params.numberTrip || params.tripNumber || '';

@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Acceso no autorizado: Solo el administrador principal (ggomez@elogia.com.co) puede modificar la configuración del Piloto Automático y alertas.',
+          error: 'Acceso no autorizado: Solo un administrador puede modificar la configuración del Piloto Automático y alertas.',
         },
         { status: 403 }
       );

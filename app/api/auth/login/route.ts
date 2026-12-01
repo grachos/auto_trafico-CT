@@ -38,7 +38,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           success: false,
-          error: '❌ Tu usuario se encuentra INACTIVO en la plataforma. Comunícate con el administrador (ggomez@elogia.com.co) para solicitar activación.',
+          error: '❌ Tu usuario se encuentra INACTIVO en la plataforma. Comunícate con un administrador de la plataforma para solicitar activación.',
         },
         { status: 403 }
       );

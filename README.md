@@ -62,17 +62,18 @@ Dispone de una interfaz empresarial limpia de grado operativo inspirada en **Con
 - **Generación Local sin IA:** Consulta directamente MySQL, genera tablas estilizadas con filtros rápidos por semáforo ETA y permite imprimir o descargar en PDF sin consumir tokens de OpenAI/Gemini.
 
 ### 6. ✈️ Bot de Telegram con Control de Acceso
-- **Compuerta de Seguridad:** Si un operador no está registrado, el bot bloquea el acceso y le solicita:
+- **Compuerta de Seguridad (sin contraseñas por chat):** El operador inicia sesión en la web, entra a `/vincular`, genera un código de un solo uso (10 min) y toca *Abrir Telegram* (enlace `t.me/<bot>?start=CODIGO`) o envía:
   ```text
-  /login <tu_usuario_controlt> <tu_contraseña>
+  /vincular XXXX-XXXX
   ```
+  El antiguo `/login usuario contraseña` fue retirado; si alguien lo envía, el bot borra el mensaje.
 - **Botones Interactivos:** Atender alarmas a tiempo en lote, consultar semáforo ETA, ver alarmas críticas y navegar páginas de vehículos.
 - **Envío de Documentos:** Descarga de reportes HTML completos directo en el chat mediante Telegram Document API.
 - **Comandos de Sesión:** `/perfil` (ver cuenta activa) y `/logout` (cerrar sesión).
 
 ### 7. 📱 Webhook para WhatsApp / Meta Cloud API
-- Recepción de mensajes en `/api/webhook` con validación de tokens de verificación Meta.
-- Autenticación idéntica por número de teléfono vinculando la sesión a ControlT vía `/login <usuario> <contraseña>`.
+- Recepción de mensajes en `/api/webhook` con validación de firma `X-Hub-Signature-256` (WHATSAPP_APP_SECRET).
+- Vinculación del número con código de un solo uso generado en `/vincular`: `/vincular XXXX-XXXX`.
 
 ### 8. 🔌 Servidor MCP (Model Context Protocol) con Seguridad Estricta y OAuth 2.0
 - Compatible con **ChatGPT (Custom GPTs / Actions / Connectors)**, **Claude.ai**, **Cursor** y **Antigravity**.

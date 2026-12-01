@@ -69,7 +69,7 @@ export default function McpManagementPage() {
         if (data.authenticated && data.user) {
           const u = data.user;
           setUser(u);
-          const adminCheck = u.role === 'ADMIN' || u.username === 'ggomez@elogia.com.co';
+          const adminCheck = u.role === 'ADMIN';
           setIsAdmin(adminCheck);
           setSelectedTargetUser(u.username);
           loadConnectionsData(u.username);

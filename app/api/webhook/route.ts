@@ -2,13 +2,12 @@ import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { safeEqual } from '@/lib/auth-guard';
 import { trafficAgent } from '@/lib/traffic-agent';
-import { controltClient } from '@/lib/controlt-service';
 import {
   verificarSesionUsuario,
   registrarSesionUsuario,
   cerrarSesionUsuario,
-  verificarORegistrarUsuarioGlobal,
   verificarEstadoUsuario,
+  canjearCodigoVinculacion,
 } from '@/lib/db';
 
 // Verificación de Webhook para Meta (WhatsApp / Instagram)
@@ -65,64 +64,54 @@ export async function POST(request: Request) {
     if (userText && fromNumber) {
       const textTrim = userText.trim();
 
-      // 1. Comando de Login: /login <usuario> <contraseña>
-      const loginMatch = textTrim.match(/^\/?login(?:\s+(\S+)\s+(.+))?$/i);
-      if (loginMatch) {
-        const u = loginMatch[1]?.trim();
-        const p = loginMatch[2]?.trim();
+      const appUrlBase = (process.env.NEXT_PUBLIC_APP_URL || 'https://auto-trafico-ct.vercel.app').replace(/\/+$/, '');
 
-        if (!u || !p) {
+      // 1. Vinculación con código de un solo uso generado en la web: "/vincular XXXX-XXXX"
+      const vincMatch = textTrim.match(/^\/?vincular\s+([A-Za-z0-9-]{6,20})$/i);
+      if (vincMatch) {
+        const datos = await canjearCodigoVinculacion(vincMatch[1], 'WHATSAPP');
+        if (!datos) {
           return NextResponse.json({
             success: true,
             source: 'WhatsApp Webhook',
             from: fromNumber,
-            reply: 'ℹ️ *Formato de Inicio de Sesión ControlT:*\n\nEscribe:\n`/login <tu_usuario> <tu_contraseña>`\n\nEjemplo:\n`/login operador@empresa.com Clave2026*`',
+            reply: `❌ *Código inválido o vencido.* Genera uno nuevo en ${appUrlBase}/vincular`,
           });
         }
-
-        const authResult = await controltClient.authenticateUser(u, p);
-        if (authResult.success) {
-          const userClean = u.toLowerCase().trim();
-          const userDisplayName = authResult.userName || u;
-
-          // Verificar si el usuario está activo o inactivo
-          const estadoGlobal = await verificarORegistrarUsuarioGlobal({
-            usuario: userClean,
-            nombre: userDisplayName,
-            canal: 'WHATSAPP',
-          });
-
-          if (estadoGlobal.estado === 'INACTIVO') {
-            return NextResponse.json({
-              success: true,
-              source: 'WhatsApp Webhook',
-              from: fromNumber,
-              reply: `❌ *Acceso Denegado*\n\nTu usuario (${u}) se encuentra INACTIVO en la plataforma. Comunícate con el administrador (ggomez@elogia.com.co) para activar tu cuenta.`,
-            });
-          }
-
-          await registrarSesionUsuario({
-            usuario: userClean,
-            canal: 'WHATSAPP',
-            identificador: fromNumber,
-            token: authResult.token,
-            nombre: userDisplayName,
-          });
-
+        const estadoVinc = await verificarEstadoUsuario(datos.usuario);
+        if (estadoVinc.estado === 'INACTIVO') {
           return NextResponse.json({
             success: true,
             source: 'WhatsApp Webhook',
             from: fromNumber,
-            reply: `✅ *¡Autenticación Exitosa con ControlT!*\n\nBienvenido(a) *${userDisplayName}*. Tu número de WhatsApp ha sido vinculado. Ya puedes consultar la flota y atender alarmas con lenguaje natural.`,
-          });
-        } else {
-          return NextResponse.json({
-            success: true,
-            source: 'WhatsApp Webhook',
-            from: fromNumber,
-            reply: `❌ *Error en ControlT:*\n\n${authResult.error || 'Credenciales inválidas. Verifica tu usuario y contraseña de ControlT.'}`,
+            reply: `❌ *Acceso Denegado*\n\nTu usuario (${datos.usuario}) se encuentra INACTIVO. Comunícate con un administrador de la plataforma.`,
           });
         }
+        await registrarSesionUsuario({
+          usuario: datos.usuario,
+          canal: 'WHATSAPP',
+          identificador: fromNumber,
+          nombre: datos.nombre,
+        });
+        return NextResponse.json({
+          success: true,
+          source: 'WhatsApp Webhook',
+          from: fromNumber,
+          reply: `✅ *¡WhatsApp vinculado!*\n\nBienvenido(a) *${datos.nombre}*. Ya puedes consultar la flota y atender alarmas con lenguaje natural.`,
+        });
+      }
+
+      // 1b. "/login" con contraseña quedó RETIRADO por seguridad
+      if (/^\/?login\b/i.test(textTrim)) {
+        return NextResponse.json({
+          success: true,
+          source: 'WhatsApp Webhook',
+          from: fromNumber,
+          reply:
+            `🔐 *El inicio de sesión con contraseña por chat fue retirado por seguridad.*\n\n` +
+            `Si enviaste tu contraseña, borra el mensaje y considera cambiarla.\n\n` +
+            `Para vincular este número entra a ${appUrlBase}/vincular, genera tu código y envía aquí: /vincular TU-CODIGO`,
+        });
       }
 
       // 2. Verificar Sesión Activa en WhatsApp
@@ -135,7 +124,7 @@ export async function POST(request: Request) {
           success: true,
           source: 'WhatsApp Webhook',
           from: fromNumber,
-          reply: '👋 Tu sesión de ControlT ha sido cerrada en WhatsApp. Para volver a ingresar, usa `/login <usuario> <contraseña>`.',
+          reply: `👋 Tu sesión de ControlT ha sido cerrada en WhatsApp. Para volver a vincularla, genera un código en ${appUrlBase}/vincular`,
         });
       }
 
@@ -145,7 +134,7 @@ export async function POST(request: Request) {
           success: true,
           source: 'WhatsApp Webhook',
           from: fromNumber,
-          reply: '🔒 *Acceso Restringido — ControlT*\n\nPara usar el asistente debes identificarte con tus credenciales de ControlT enviando:\n`/login <usuario> <contraseña>`',
+          reply: `🔒 *Acceso Restringido — ControlT*\n\nPara usar el asistente vincula este número: entra a ${appUrlBase}/vincular, genera tu código y envía aquí /vincular TU-CODIGO`,
         });
       }
 
@@ -157,7 +146,7 @@ export async function POST(request: Request) {
           success: true,
           source: 'WhatsApp Webhook',
           from: fromNumber,
-          reply: `❌ *Acceso Suspendido*\n\nTu usuario (${session.usuario}) se encuentra INACTIVO en la plataforma. Comunícate con el administrador (ggomez@elogia.com.co).`,
+          reply: `❌ *Acceso Suspendido*\n\nTu usuario (${session.usuario}) se encuentra INACTIVO en la plataforma. Comunícate con un administrador de la plataforma.`,
         });
       }
 

@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import mysql, { Pool } from 'mysql2/promise';
+import { getSuperAdmins, isSuperAdmin } from './admin-config';
+import { getMcpHmacSecret } from './mcp-crypto';
 
 let pool: Pool | null = null;
 
@@ -135,12 +137,15 @@ export async function ensureAuthTableExists(): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // Asegurar que el usuario administrador principal esté registrado y activo
-    await p.execute(`
-      INSERT INTO usuarios_controlt_registro (usuario_controlt, nombre, estado, rol, ultimo_canal)
-      VALUES ('ggomez@elogia.com.co', 'Graziany Gomez (Admin)', 'ACTIVO', 'ADMIN', 'WEB')
-      ON DUPLICATE KEY UPDATE estado = 'ACTIVO', rol = 'ADMIN';
-    `);
+    // Asegurar que los administradores principales (ADMIN_EMAILS) estén registrados y activos
+    for (const adminEmail of getSuperAdmins()) {
+      await p.execute(
+        `INSERT INTO usuarios_controlt_registro (usuario_controlt, nombre, estado, rol, ultimo_canal)
+         VALUES (?, ?, 'ACTIVO', 'ADMIN', 'WEB')
+         ON DUPLICATE KEY UPDATE estado = 'ACTIVO', rol = 'ADMIN'`,
+        [adminEmail, adminEmail]
+      );
+    }
   } catch (err: any) {
     console.warn('Error verificando tabla de sesiones y usuarios:', err.message);
   }
@@ -371,7 +376,7 @@ export async function verificarORegistrarUsuarioGlobal(params: {
 }): Promise<{ estado: 'ACTIVO' | 'INACTIVO'; rol: 'ADMIN' | 'OPERADOR' }> {
   const p = getMySqlPool();
   const uClean = params.usuario.toLowerCase().trim();
-  const esAdmin = uClean === 'ggomez@elogia.com.co' || uClean === process.env.CONTROLT_USERNAME?.toLowerCase().trim();
+  const esAdmin = isSuperAdmin(uClean);
 
   if (!p) {
     return { estado: 'ACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR' };
@@ -430,7 +435,7 @@ export async function verificarEstadoUsuario(
 ): Promise<{ estado: 'ACTIVO' | 'INACTIVO'; rol: 'ADMIN' | 'OPERADOR'; existe: boolean }> {
   const p = getMySqlPool();
   const uClean = usuario.toLowerCase().trim();
-  const esAdmin = uClean === 'ggomez@elogia.com.co' || uClean === process.env.CONTROLT_USERNAME?.toLowerCase().trim();
+  const esAdmin = isSuperAdmin(uClean);
 
   if (!p) {
     return { estado: 'ACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR', existe: true };
@@ -464,7 +469,7 @@ export async function verificarEstadoUsuario(
 export async function listarUsuariosParaAdmin(adminUser: string): Promise<any[]> {
   const p = getMySqlPool();
   const uClean = adminUser.toLowerCase().trim();
-  const esAdmin = uClean === 'ggomez@elogia.com.co' || uClean === process.env.CONTROLT_USERNAME?.toLowerCase().trim();
+  const esAdmin = isSuperAdmin(uClean);
 
   if (!esAdmin) {
     throw new Error('Acceso no autorizado: Solo el administrador principal puede consultar la lista de usuarios.');
@@ -474,6 +479,7 @@ export async function listarUsuariosParaAdmin(adminUser: string): Promise<any[]>
   await ensureAuthTableExists();
 
   try {
+    const superAdmins = getSuperAdmins();
     const [rows]: any = await p.execute(`
       SELECT 
         r.id,
@@ -490,10 +496,16 @@ export async function listarUsuariosParaAdmin(adminUser: string): Promise<any[]>
           WHERE LOWER(s.usuario_controlt) = LOWER(r.usuario_controlt)
         ), r.ultimo_canal) as canalesUsados
       FROM usuarios_controlt_registro r
-      ORDER BY (CASE WHEN LOWER(r.usuario_controlt) = 'ggomez@elogia.com.co' THEN 0 ELSE 1 END), r.ultimo_login DESC
+      ORDER BY r.ultimo_login DESC
     `);
 
-    return rows || [];
+    // Marcar administradores principales (protegidos) y ubicarlos primero
+    const lista = (rows || []).map((r: any) => ({
+      ...r,
+      protegido: superAdmins.includes(String(r.usuario || '').toLowerCase().trim()),
+    }));
+    lista.sort((a: any, b: any) => Number(b.protegido) - Number(a.protegido));
+    return lista;
   } catch (err: any) {
     console.error('Error listando usuarios para admin:', err.message);
     return [];
@@ -507,9 +519,8 @@ export async function esUsuarioAdmin(usuario: string): Promise<boolean> {
   const u = usuario?.toLowerCase().trim();
   if (!u) return false;
   
-  // El usuario principal o la variable de entorno siempre son administradores
-  const masterAdmin = (process.env.CONTROLT_USERNAME || 'ggomez@elogia.com.co').toLowerCase().trim();
-  if (u === 'ggomez@elogia.com.co' || u === masterAdmin) {
+  // Los administradores principales (ADMIN_EMAILS) siempre son administradores
+  if (isSuperAdmin(u)) {
     return true;
   }
 
@@ -551,7 +562,7 @@ export async function actualizarEstadoUsuarioPorAdmin(
     throw new Error('Acceso no autorizado: Solo un administrador puede modificar el estado de los usuarios.');
   }
 
-  if (uTarget === 'ggomez@elogia.com.co') {
+  if (isSuperAdmin(uTarget)) {
     throw new Error('Operación no permitida: El administrador principal no puede ser desactivado.');
   }
 
@@ -602,7 +613,7 @@ export async function actualizarRolUsuarioPorAdmin(
     throw new Error('Acceso no autorizado: Solo un administrador puede asignar roles a usuarios.');
   }
 
-  if (uTarget === 'ggomez@elogia.com.co' && nuevoRol !== 'ADMIN') {
+  if (isSuperAdmin(uTarget) && nuevoRol !== 'ADMIN') {
     throw new Error('Operación no permitida: El administrador principal siempre debe mantener el rol ADMIN.');
   }
 
@@ -860,3 +871,112 @@ export async function obtenerUltimasAlertasCriticas(limit: number = 30): Promise
   }
 }
 
+// ---------------------------------------------------------------------------
+// Códigos de vinculación para Telegram / WhatsApp
+// Reemplazan el antiguo "/login usuario contraseña" por chat: el usuario genera
+// un código de un solo uso desde la web (sesión validada) y lo envía al bot.
+// ---------------------------------------------------------------------------
+
+const VINCULO_TTL_MINUTOS = 10;
+const VINCULO_MAX_POR_HORA = 5;
+const VINCULO_ALFABETO = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sin 0/O ni 1/I
+let vinculoTableReady = false;
+
+async function ensureVinculoTable(p: Pool): Promise<void> {
+  if (vinculoTableReady) return;
+  await p.execute(`
+    CREATE TABLE IF NOT EXISTS vinculacion_codigos (
+      codigo_hash CHAR(64) NOT NULL PRIMARY KEY,
+      usuario VARCHAR(120) NOT NULL,
+      nombre VARCHAR(150) NULL,
+      expira DATETIME NOT NULL,
+      usado TINYINT(1) NOT NULL DEFAULT 0,
+      canal_usado VARCHAR(30) NULL,
+      creado TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_vinc_usuario (usuario, creado)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  vinculoTableReady = true;
+}
+
+export function normalizarCodigoVinculacion(codigo: string): string {
+  return String(codigo || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function hashCodigoVinculacion(codigo: string): string {
+  return crypto
+    .createHmac('sha256', getMcpHmacSecret())
+    .update('vinculo:' + normalizarCodigoVinculacion(codigo))
+    .digest('hex');
+}
+
+/** Genera un código XXXX-XXXX de un solo uso (10 min). Invalida códigos previos sin usar del mismo usuario. */
+export async function crearCodigoVinculacion(
+  usuario: string,
+  nombre?: string
+): Promise<{ ok: true; codigo: string; expiraEnSegundos: number } | { ok: false; error: string }> {
+  const p = getMySqlPool();
+  if (!p) return { ok: false, error: 'Base de datos no disponible.' };
+  const u = usuario.toLowerCase().trim();
+
+  try {
+    await ensureVinculoTable(p);
+
+    const [cnt]: any = await p.execute(
+      `SELECT COUNT(*) AS n FROM vinculacion_codigos WHERE usuario = ? AND creado > (CURRENT_TIMESTAMP - INTERVAL 1 HOUR)`,
+      [u]
+    );
+    if (Number(cnt?.[0]?.n || 0) >= VINCULO_MAX_POR_HORA) {
+      return { ok: false, error: `Límite alcanzado: máximo ${VINCULO_MAX_POR_HORA} códigos por hora. Intenta más tarde.` };
+    }
+
+    // Solo un código vigente por usuario
+    await p.execute(`UPDATE vinculacion_codigos SET usado = 1, canal_usado = 'REEMPLAZADO' WHERE usuario = ? AND usado = 0`, [u]);
+
+    const bytes = crypto.randomBytes(8);
+    let raw = '';
+    for (let i = 0; i < 8; i++) raw += VINCULO_ALFABETO[bytes[i] % VINCULO_ALFABETO.length];
+    const codigo = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+
+    await p.execute(
+      `INSERT INTO vinculacion_codigos (codigo_hash, usuario, nombre, expira)
+       VALUES (?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ${VINCULO_TTL_MINUTOS} MINUTE))`,
+      [hashCodigoVinculacion(codigo), u, nombre || u]
+    );
+    return { ok: true, codigo, expiraEnSegundos: VINCULO_TTL_MINUTOS * 60 };
+  } catch (err: any) {
+    console.error('Error creando código de vinculación:', err.message);
+    return { ok: false, error: 'No se pudo generar el código. Intenta nuevamente.' };
+  }
+}
+
+/** Canjea (una sola vez) un código vigente. Devuelve el usuario dueño o null. */
+export async function canjearCodigoVinculacion(
+  codigo: string,
+  canal: 'TELEGRAM' | 'WHATSAPP'
+): Promise<{ usuario: string; nombre: string } | null> {
+  const p = getMySqlPool();
+  const limpio = normalizarCodigoVinculacion(codigo);
+  if (!p || limpio.length !== 8) return null;
+
+  try {
+    await ensureVinculoTable(p);
+    const h = hashCodigoVinculacion(limpio);
+    const [res]: any = await p.execute(
+      `UPDATE vinculacion_codigos SET usado = 1, canal_usado = ?
+       WHERE codigo_hash = ? AND usado = 0 AND expira > CURRENT_TIMESTAMP`,
+      [canal, h]
+    );
+    if (!res || Number(res.affectedRows) !== 1) return null;
+
+    const [rows]: any = await p.execute(
+      `SELECT usuario, nombre FROM vinculacion_codigos WHERE codigo_hash = ? LIMIT 1`,
+      [h]
+    );
+    if (!rows?.[0]) return null;
+    return { usuario: rows[0].usuario, nombre: rows[0].nombre || rows[0].usuario };
+  } catch (err: any) {
+    console.error('Error canjeando código de vinculación:', err.message);
+    return null;
+  }
+}

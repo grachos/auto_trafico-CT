@@ -12,6 +12,9 @@ import {
   revokeConnection,
 } from '@/lib/mcp-auth-service';
 
+import { safeEqual } from '@/lib/auth-guard';
+import { isSuperAdmin, getUsuarioSistemaPorDefecto } from '@/lib/admin-config';
+
 export const dynamic = 'force-dynamic';
 
 /**
@@ -36,9 +39,10 @@ async function getAuthenticatedUser(request: Request): Promise<{ username: strin
   const authHeader = request.headers.get('authorization') || '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     const token = authHeader.substring(7).trim();
-    if (token === process.env.MCP_ADMIN_API_KEY) {
+    const adminKey = (process.env.MCP_ADMIN_API_KEY || '').replace(/^["']|["']$/g, '').trim();
+    if (adminKey && safeEqual(token, adminKey)) {
       const url = new URL(request.url);
-      const targetUser = url.searchParams.get('user') || 'ggomez@elogia.com.co';
+      const targetUser = url.searchParams.get('user') || getUsuarioSistemaPorDefecto();
       return { username: targetUser.trim().toLowerCase(), role: 'ADMIN' };
     }
   }
@@ -130,8 +134,7 @@ export async function POST(request: Request) {
 
   // Validate that the target user is registered in ControlT / ToCIE and active
   const estado = await verificarEstadoUsuario(targetUser);
-  const masterAdmin = (process.env.CONTROLT_USERNAME || 'ggomez@elogia.com.co').toLowerCase().trim();
-  const isMaster = targetUser === 'ggomez@elogia.com.co' || targetUser === masterAdmin;
+  const isMaster = isSuperAdmin(targetUser);
 
   if (!estado.existe && !isMaster) {
     return NextResponse.json(
