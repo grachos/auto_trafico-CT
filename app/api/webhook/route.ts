@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       // 1. Vinculación con código de un solo uso generado en la web: "/vincular XXXX-XXXX"
       const vincMatch = textTrim.match(/^\/?vincular\s+([A-Za-z0-9-]{6,20})$/i);
       if (vincMatch) {
-        const datos = await canjearCodigoVinculacion(vincMatch[1], 'WHATSAPP');
+        const datos = await canjearCodigoVinculacion(vincMatch[1], 'WHATSAPP', fromNumber);
         if (!datos) {
           return NextResponse.json({
             success: true,
