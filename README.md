@@ -48,7 +48,7 @@ Dispone de una interfaz empresarial limpia de grado operativo inspirada en **Con
 - **Filtro Anti-Spam en MySQL (60 min):** Registro en `alertas_notificadas` para evitar saturación y no duplicar alertas del mismo vehículo y evento en una ventana de 60 minutos.
 - **Configuración en Hostinger Cron:** Se programa una única vez en Hostinger hPanel cada 10 minutos ejecutando:
   ```bash
-  curl -s "https://auto-trafico-ct.vercel.app/api/cron/sync-and-attend"
+  curl -s -H "Authorization: Bearer <CRON_SECRET>" "https://auto-trafico-ct.vercel.app/api/cron/sync-and-attend"
   ```
 
 ### 4. 🤖 Motor de Agente IA con Function Calling

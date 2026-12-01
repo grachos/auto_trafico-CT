@@ -1,4 +1,4 @@
-import { controltClient } from '@/lib/controlt-service';
+import { controltClient, isAttendSuccess } from '@/lib/controlt-service';
 import { dataStore } from '@/lib/data-store';
 import { telegramService } from '@/lib/telegram-service';
 import {
@@ -188,8 +188,9 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
         const address = c.address || c.current_address_location || 'En ruta';
         const comment = `Vehículo en movimiento a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
 
+        let exitoso = true;
         if (controltClient.isConfigured()) {
-          await controltClient.attendAlarm({
+          const resp = await controltClient.attendAlarm({
             idMonitoringOrdersAlarm: alarmId,
             numberTrip: tripNum,
             licensePlate: plate,
@@ -198,6 +199,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
             comment,
             address,
           });
+          exitoso = isAttendSuccess(resp);
         } else {
           dataStore.atenderAlarma(alarmId, 'En ruta sin novedad alguna', comment, 'Piloto Automático Local');
         }
@@ -210,8 +212,13 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
           comentario: comment,
           canalOrigen: 'PILOTO_AUTOMATICO',
           usuarioOrigen: 'Piloto Automático ToCIE',
-          exitoso: true,
+          exitoso,
         });
+
+        if (!exitoso) {
+          console.warn(`[Piloto] ControlT no confirmó la atención de ${plate} (alarma ${alarmId})`);
+          continue;
+        }
 
         resultado.alarmasAtendidasAutomaticamente++;
         resultado.detallesAtenciones.push({

@@ -1,4 +1,6 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
+import { safeEqual } from '@/lib/auth-guard';
 import { trafficAgent } from '@/lib/traffic-agent';
 import { controltClient } from '@/lib/controlt-service';
 import {
@@ -16,9 +18,9 @@ export async function GET(request: Request) {
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
 
-  const VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN || 'token_seguro_para_meta_webhooks';
+  const VERIFY_TOKEN = (process.env.WEBHOOK_VERIFY_TOKEN || '').trim();
 
-  if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+  if (VERIFY_TOKEN && mode === 'subscribe' && safeEqual(token, VERIFY_TOKEN)) {
     return new Response(challenge, { status: 200 });
   }
 
@@ -26,9 +28,25 @@ export async function GET(request: Request) {
 }
 
 // Recepción de mensajes entrantes desde WhatsApp o Instagram
+/**
+ * Verifica la firma X-Hub-Signature-256 que Meta adjunta a cada evento del webhook.
+ * Requiere WHATSAPP_APP_SECRET (App Secret de la app de Meta).
+ */
+function firmaMetaValida(rawBody: string, signatureHeader: string | null): boolean {
+  const appSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
+  if (!appSecret || !signatureHeader) return false;
+  const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex');
+  return safeEqual(expected, signatureHeader);
+}
+
 export async function POST(request: Request) {
+  const rawBody = await request.text();
+  if (!firmaMetaValida(rawBody, request.headers.get('x-hub-signature-256'))) {
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
   try {
-    const body = await request.json();
+    const body = JSON.parse(rawBody);
 
     // Detección de estructura de WhatsApp Cloud API
     const entry = body.entry?.[0];
@@ -41,11 +59,8 @@ export async function POST(request: Request) {
     if (messageObj && messageObj.text?.body) {
       userText = messageObj.text.body;
       fromNumber = messageObj.from;
-    } else if (body.message) {
-      // Formato JSON directo genérico
-      userText = body.message;
-      fromNumber = body.from || 'Direct-Webhook';
     }
+    // Nota: se eliminó el formato genérico {message, from}; solo se aceptan eventos firmados por Meta.
 
     if (userText && fromNumber) {
       const textTrim = userText.trim();
@@ -147,7 +162,7 @@ export async function POST(request: Request) {
       }
 
       // 3. Procesar texto mediante el motor del agente para usuario autenticado
-      const agentResponse = await trafficAgent.processMessage(userText, 'user');
+      const agentResponse = await trafficAgent.processMessage(userText, 'user', session.usuario);
 
       return NextResponse.json({
         success: true,
@@ -162,6 +177,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ received: true });
   } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    console.error('Error en webhook WhatsApp:', error);
+    return NextResponse.json({ success: false, error: 'Error interno' }, { status: 500 });
   }
 }

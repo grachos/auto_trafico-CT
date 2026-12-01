@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
 import { controltClient } from '@/lib/controlt-service';
+import { requireSession } from '@/lib/auth-guard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const auth = await requireSession();
+  if (auth.response) return auth.response;
+
   try {
     if (!controltClient.isConfigured()) {
       return NextResponse.json({

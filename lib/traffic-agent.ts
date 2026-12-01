@@ -3,7 +3,7 @@ import { aiService } from './ai-service';
 import { ChatMessage } from '@/types';
 import { getVehiclesPaginatedDirect } from './report-generator';
 import { getConfiguracion, setConfiguracion, getMySqlPool, esUsuarioAdmin, registrarAuditoriaDB } from './db';
-import { controltClient } from './controlt-service';
+import { controltClient, isAttendSuccess } from './controlt-service';
 
 export class TrafficAgent {
   /**
@@ -269,6 +269,7 @@ export class TrafficAgent {
 
     if (isAtencionLote) {
       let atendidas: any[] = [];
+      let intentoEnVivo = false;
 
       // Si está configurada la API oficial en vivo de ControlT, atender primero en vivo
       if (controltClient.isConfigured()) {
@@ -283,6 +284,7 @@ export class TrafficAgent {
           });
 
           const lote = candidatas.slice(0, 10);
+          intentoEnVivo = lote.length > 0;
           await Promise.all(
             lote.map(async (c: any) => {
               const aId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm || c.id;
@@ -295,7 +297,7 @@ export class TrafficAgent {
               const comment = `Vehículo en tránsito normal a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
 
               try {
-                await controltClient.attendAlarm({
+                const attendResp = await controltClient.attendAlarm({
                   idMonitoringOrdersAlarm: aId,
                   numberTrip: trip,
                   licensePlate: plate,
@@ -303,6 +305,7 @@ export class TrafficAgent {
                   comment,
                   address,
                 });
+                const ok = isAttendSuccess(attendResp);
 
                 await registrarAuditoriaDB({
                   alarmaId: String(aId),
@@ -312,8 +315,13 @@ export class TrafficAgent {
                   comentario: comment,
                   canalOrigen: 'WEB_APP',
                   usuarioOrigen: usuario || 'Operador',
-                  exitoso: true,
+                  exitoso: ok,
                 });
+
+                if (!ok) {
+                  console.warn(`ControlT no confirmó la atención de ${plate} (alarma ${aId})`);
+                  return;
+                }
 
                 atendidas.push({
                   id: String(aId),
@@ -337,8 +345,9 @@ export class TrafficAgent {
         }
       }
 
-      // Si no hay API en vivo o no devolvió alarmas en vivo, usar dataStore
-      if (atendidas.length === 0) {
+      // Solo usar el store local si NO hubo intento en vivo (evita reportar éxito
+      // local cuando ControlT rechazó las atenciones reales)
+      if (atendidas.length === 0 && !intentoEnVivo) {
         const res = dataStore.atenderLoteATiempo(usuario || 'Operador');
         atendidas = res.atendidas;
       }

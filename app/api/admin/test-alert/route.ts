@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { telegramService } from '@/lib/telegram-service';
 import { getMySqlPool, getAllConfiguracion } from '@/lib/db';
+import { requireSession } from '@/lib/auth-guard';
 
 export async function GET(request: Request) {
+  const auth = await requireSession({ admin: true });
+  if (auth.response) return auth.response;
+
   try {
     const config = await getAllConfiguracion();
     const pool = getMySqlPool();

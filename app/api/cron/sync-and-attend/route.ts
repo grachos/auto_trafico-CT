@@ -1,14 +1,20 @@
 import { NextResponse } from 'next/server';
 import { ejecutarCicloMonitoreoInteligente } from '@/lib/monitoring-engine';
+import { safeEqual } from '@/lib/auth-guard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
-  const cronSecret = process.env.CRON_SECRET;
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
 
-  // Validación de seguridad opcional si se configuró un CRON_SECRET en Vercel
-  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+  // CRON_SECRET es OBLIGATORIO: sin él el endpoint queda deshabilitado.
+  // Vercel Cron envía automáticamente "Authorization: Bearer <CRON_SECRET>".
+  // Para el cron de Hostinger: curl -H "Authorization: Bearer <CRON_SECRET>" <url>
+  if (!cronSecret) {
+    return NextResponse.json({ success: false, error: 'CRON_SECRET no configurado' }, { status: 503 });
+  }
+  if (!safeEqual(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -24,6 +30,6 @@ export async function GET(request: Request) {
     });
   } catch (error: any) {
     console.error('Error en ejecución del cron sync-and-attend:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'Error interno en el ciclo de monitoreo' }, { status: 500 });
   }
 }

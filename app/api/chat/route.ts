@@ -1,10 +1,15 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { trafficAgent } from '@/lib/traffic-agent';
 import { aiService } from '@/lib/ai-service';
-import { verificarSesionUsuario, registrarAuditoriaDB } from '@/lib/db';
+import { controltClient } from '@/lib/controlt-service';
+import { registrarAuditoriaDB } from '@/lib/db';
+import { requireSession } from '@/lib/auth-guard';
 
 export async function POST(request: Request) {
+  const auth = await requireSession();
+  if (auth.response) return auth.response;
+  const usuario = auth.user.usuario;
+
   try {
     const body = await request.json();
     const { message } = body;
@@ -13,21 +18,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Mensaje vacío' }, { status: 400 });
     }
 
-    const cookieStore = cookies();
-    const sessionToken = cookieStore.get('ct_session_token')?.value;
-    let usuario: string | undefined = undefined;
-
-    if (sessionToken) {
-      const session = await verificarSesionUsuario('WEB', sessionToken);
-      if (session.autenticado && session.usuario) {
-        usuario = session.usuario;
-      }
-    }
-
     const reply = await trafficAgent.processMessage(message, 'user', usuario);
 
-    // Si se ejecutó alguna atención en lote, asegurar registro en auditoría DB
-    if (reply.actionTaken && reply.actionTaken.type === 'ATTEND_BATCH') {
+    // En modo en vivo el agente ya audita cada atención contra ControlT; aquí solo se
+    // audita el modo local (sin ControlT) para no duplicar registros.
+    if (reply.actionTaken && reply.actionTaken.type === 'ATTEND_BATCH' && !controltClient.isConfigured()) {
       const details = reply.actionTaken.details || [];
       for (const a of details) {
         await registrarAuditoriaDB({
@@ -37,7 +32,7 @@ export async function POST(request: Request) {
           novedad: a.novedadAplicada || 'En ruta sin novedad alguna',
           comentario: a.comentarioRegistrado || '',
           canalOrigen: 'WEB_APP',
-          usuarioOrigen: usuario || 'Operador Web',
+          usuarioOrigen: usuario,
           exitoso: true,
         });
       }

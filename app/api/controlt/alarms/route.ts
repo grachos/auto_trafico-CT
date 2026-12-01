@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { dataStore } from '@/lib/data-store';
 import { controltClient } from '@/lib/controlt-service';
+import { requireSession } from '@/lib/auth-guard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const auth = await requireSession();
+  if (auth.response) return auth.response;
+
   const { searchParams } = new URL(request.url);
   const prioridad = searchParams.get('prioridad') || 'TODAS';
   const pendientes = searchParams.get('pendientes') !== 'false';

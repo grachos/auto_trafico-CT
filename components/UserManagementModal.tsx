@@ -39,9 +39,6 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     setLoading(true);
     try {
       const res = await fetch('/api/admin/users', {
-        headers: {
-          'x-admin-user': currentUser?.username || '',
-        },
       });
       const data = await res.json();
       if (data.success && Array.isArray(data.users)) {
@@ -74,7 +71,6 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-user': currentUser?.username || '',
         },
         body: JSON.stringify({
           usuario: user.usuario,
@@ -112,7 +108,6 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-user': currentUser?.username || '',
         },
         body: JSON.stringify({
           usuario: user.usuario,

@@ -208,20 +208,30 @@ export async function verificarSesionUsuario(
     const rawId = identificador || '';
     const prefix100 = rawId.length >= 100 ? rawId.substring(0, 100) : rawId;
 
-    const [rows]: any = await p.execute(
-      `SELECT usuario_controlt, nombre, token_controlt 
-       FROM usuarios_controlt_sesiones 
-       WHERE canal = ? 
-         AND (
-           identificador_canal = ? 
-           OR identificador_canal = ?
-           OR token_controlt = ? 
-         ) 
-         AND activo = 1 
-       ORDER BY id DESC
-       LIMIT 1`,
-      [canal, rawId, prefix100, rawId]
-    );
+    // Sesiones WEB: coincidencia exacta del token de sesión y expiración de 7 días en servidor.
+    // Ya no se acepta el token de ControlT como identificador de sesión.
+    const [rows]: any = canal === 'WEB'
+      ? await p.execute(
+          `SELECT usuario_controlt, nombre, token_controlt 
+           FROM usuarios_controlt_sesiones 
+           WHERE canal = 'WEB' 
+             AND identificador_canal = ? 
+             AND activo = 1 
+             AND fecha_login >= (CURRENT_TIMESTAMP - INTERVAL 7 DAY)
+           ORDER BY id DESC
+           LIMIT 1`,
+          [prefix100]
+        )
+      : await p.execute(
+          `SELECT usuario_controlt, nombre, token_controlt 
+           FROM usuarios_controlt_sesiones 
+           WHERE canal = ? 
+             AND (identificador_canal = ? OR identificador_canal = ?) 
+             AND activo = 1 
+           ORDER BY id DESC
+           LIMIT 1`,
+          [canal, rawId, prefix100]
+        );
 
     if (rows && rows.length > 0) {
       const u = rows[0];
@@ -381,7 +391,8 @@ export async function verificarORegistrarUsuarioGlobal(params: {
     }
   } catch (err: any) {
     console.error('Error en verificarORegistrarUsuarioGlobal:', err.message);
-    return { estado: 'ACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR' };
+    // Fail-closed: ante error de BD no se concede acceso a operadores
+    return { estado: esAdmin ? 'ACTIVO' : 'INACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR' };
   }
 }
 
@@ -416,7 +427,8 @@ export async function verificarEstadoUsuario(
     return { estado: 'ACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR', existe: false };
   } catch (err: any) {
     console.error('Error verificando estado de usuario:', err.message);
-    return { estado: 'ACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR', existe: true };
+    // Fail-closed: ante error de BD no se concede acceso a operadores
+    return { estado: esAdmin ? 'ACTIVO' : 'INACTIVO', rol: esAdmin ? 'ADMIN' : 'OPERADOR', existe: true };
   }
 }
 
