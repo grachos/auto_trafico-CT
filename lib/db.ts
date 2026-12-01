@@ -290,7 +290,8 @@ const LOCK_STALE_MINUTES = 3;
 
 async function ensureAlarmLockTable(p: Pool): Promise<void> {
   if (lockTableReady) return;
-  await p.execute(`
+  // Si el usuario de BD no tiene permiso CREATE se continúa: la tabla debe existir vía sql/002.
+  await crearTablaSiPermitido(p, `
     CREATE TABLE IF NOT EXISTS alarmas_atencion_lock (
       alarma_id VARCHAR(64) NOT NULL PRIMARY KEY,
       claim_id CHAR(32) NOT NULL,
@@ -303,6 +304,18 @@ async function ensureAlarmLockTable(p: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
   lockTableReady = true;
+}
+
+/**
+ * Ejecuta un CREATE TABLE IF NOT EXISTS sin fallar si el usuario de BD carece del permiso CREATE
+ * (común en hosting compartido). En ese caso la tabla debe crearse con los scripts de /sql.
+ */
+async function crearTablaSiPermitido(p: Pool, ddl: string): Promise<void> {
+  try {
+    await p.execute(ddl);
+  } catch (err: any) {
+    console.warn('[DB] No se pudo ejecutar CREATE TABLE (¿falta permiso CREATE?). Se asume que la tabla existe:', err.code || err.message);
+  }
 }
 
 export type ReclamoAtencion =
@@ -884,7 +897,7 @@ let vinculoTableReady = false;
 
 async function ensureVinculoTable(p: Pool): Promise<void> {
   if (vinculoTableReady) return;
-  await p.execute(`
+  await crearTablaSiPermitido(p, `
     CREATE TABLE IF NOT EXISTS vinculacion_codigos (
       codigo_hash CHAR(64) NOT NULL PRIMARY KEY,
       usuario VARCHAR(120) NOT NULL,
@@ -914,7 +927,7 @@ function hashCodigoVinculacion(codigo: string): string {
 export async function crearCodigoVinculacion(
   usuario: string,
   nombre?: string
-): Promise<{ ok: true; codigo: string; expiraEnSegundos: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; codigo: string; expiraEnSegundos: number } | { ok: false; error: string; detalle?: string }> {
   const p = getMySqlPool();
   if (!p) return { ok: false, error: 'Base de datos no disponible.' };
   const u = usuario.toLowerCase().trim();
@@ -945,33 +958,49 @@ export async function crearCodigoVinculacion(
     );
     return { ok: true, codigo, expiraEnSegundos: VINCULO_TTL_MINUTOS * 60 };
   } catch (err: any) {
-    console.error('Error creando código de vinculación:', err.message);
-    return { ok: false, error: 'No se pudo generar el código. Intenta nuevamente.' };
+    console.error('Error creando código de vinculación:', err.code || '', err.message);
+    let detalle = `${err.code || 'ERROR'}: ${err.message}`;
+    if (String(err.message || '').includes('MCP_HMAC_SECRET')) {
+      detalle = 'Falta la variable MCP_HMAC_SECRET en Vercel.';
+    } else if (err.code === 'ER_NO_SUCH_TABLE') {
+      detalle = 'La tabla vinculacion_codigos no existe: ejecuta sql/003_vinculacion.sql en phpMyAdmin.';
+    }
+    return { ok: false, error: 'No se pudo generar el código. Intenta nuevamente.', detalle };
   }
 }
 
-/** Canjea (una sola vez) un código vigente. Devuelve el usuario dueño o null. */
+/**
+ * Canjea (una sola vez) un código vigente. Devuelve el usuario dueño o null.
+ * Es idempotente para el MISMO chat: si Telegram reintenta la entrega del mensaje
+ * (timeout/cold start), el segundo intento desde el mismo chat también tiene éxito.
+ */
 export async function canjearCodigoVinculacion(
   codigo: string,
-  canal: 'TELEGRAM' | 'WHATSAPP'
+  canal: 'TELEGRAM' | 'WHATSAPP',
+  identificador: string
 ): Promise<{ usuario: string; nombre: string } | null> {
   const p = getMySqlPool();
   const limpio = normalizarCodigoVinculacion(codigo);
   if (!p || limpio.length !== 8) return null;
 
+  // Quién lo canjeó (cabe en canal_usado VARCHAR(30))
+  const usadoPor = `${canal}:${String(identificador || '')}`.substring(0, 30);
+
   try {
     await ensureVinculoTable(p);
     const h = hashCodigoVinculacion(limpio);
-    const [res]: any = await p.execute(
+    await p.execute(
       `UPDATE vinculacion_codigos SET usado = 1, canal_usado = ?
        WHERE codigo_hash = ? AND usado = 0 AND expira > CURRENT_TIMESTAMP`,
-      [canal, h]
+      [usadoPor, h]
     );
-    if (!res || Number(res.affectedRows) !== 1) return null;
 
+    // Válido si este chat lo canjeó ahora o en un reintento reciente (antes de su vencimiento)
     const [rows]: any = await p.execute(
-      `SELECT usuario, nombre FROM vinculacion_codigos WHERE codigo_hash = ? LIMIT 1`,
-      [h]
+      `SELECT usuario, nombre FROM vinculacion_codigos
+       WHERE codigo_hash = ? AND usado = 1 AND canal_usado = ? AND expira > CURRENT_TIMESTAMP
+       LIMIT 1`,
+      [h, usadoPor]
     );
     if (!rows?.[0]) return null;
     return { usuario: rows[0].usuario, nombre: rows[0].nombre || rows[0].usuario };

@@ -16,7 +16,10 @@ export async function POST() {
 
   const result = await crearCodigoVinculacion(auth.user.usuario, auth.user.nombre);
   if (!result.ok) {
-    return NextResponse.json({ success: false, error: result.error }, { status: 429 });
+    // El detalle técnico solo se muestra a administradores (para diagnóstico)
+    const error = auth.user.rol === 'ADMIN' && result.detalle ? `${result.error} [${result.detalle}]` : result.error;
+    const status = result.error.startsWith('Límite') ? 429 : 500;
+    return NextResponse.json({ success: false, error }, { status });
   }
 
   const botUsername = telegramService.isConfigured() ? await telegramService.getBotUsername() : null;
