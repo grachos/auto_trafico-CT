@@ -17,6 +17,7 @@ import {
 import { getVehiclesPaginatedDirect, getVehiclesForReport, buildHtmlReport } from '@/lib/report-generator';
 import { controltClient } from '@/lib/controlt-service';
 import { safeEqual, firmarEnlaceReporte } from '@/lib/auth-guard';
+import { justificarIncidente, listarIncidentesVigentes } from '@/lib/incidentes';
 
 function buildPaginationKeyboard(actionTaken?: any) {
   if (actionTaken?.type === 'PAGINATION_AVAILABLE' && actionTaken.pagination) {
@@ -335,6 +336,45 @@ export async function POST(request: Request) {
       }
     }
 
+    // C0. Justificación de incidentes de cita: /justificar <viaje> <motivo>
+    const justMatch = userText.match(/^\/justificar(?:@\w+)?(?:\s+(\S+)\s+([\s\S]+))?$/i);
+    if (justMatch) {
+      if (!justMatch[1] || !justMatch[2]) {
+        await telegramService.sendMessage(
+          chatId,
+          `ℹ️ *Formato:* \`/justificar <número de viaje> <motivo>\`\n\n*Ejemplo:*\n\`/justificar 0101229934 Cierre vial en Ciénaga, cliente informado\``
+        );
+        return NextResponse.json({ ok: true });
+      }
+      try {
+        const n = await justificarIncidente({ nroViaje: justMatch[1], texto: justMatch[2], usuario: session.usuario || userName });
+        await telegramService.sendMessage(
+          chatId,
+          n > 0
+            ? `✅ Justificación registrada para el viaje \`${justMatch[1]}\`. Se suspenden los recordatorios.`
+            : `⚠️ El viaje \`${justMatch[1]}\` no tiene incidentes de cita pendientes de justificación.`
+        );
+      } catch (err: any) {
+        await telegramService.sendMessage(chatId, `❌ No se pudo registrar la justificación. Intenta de nuevo o hazlo desde la Bandeja.`);
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // C0.1. Citas en riesgo: /citas
+    if (/^\/citas(?:@\w+)?$/i.test(userText)) {
+      const vigentes = await listarIncidentesVigentes();
+      const abiertos = vigentes.filter((i) => i.estado === 'ABIERTO');
+      const texto = vigentes.length === 0
+        ? '✅ No hay viajes con la cita de descargue perdida o en riesgo.'
+        : `⏰ *Citas de descargue*\n\n` +
+          `Perdieron la cita: *${vigentes.filter((i) => i.tipo === 'PERDIDA_CITA').length}* · En riesgo: *${vigentes.filter((i) => i.tipo === 'RIESGO_CITA').length}* · Sin justificar: *${abiertos.length}*\n\n` +
+          abiertos.slice(0, 15).map((i) => `• \`${i.placa}\` viaje \`${i.nroViaje}\` — ${i.tipo === 'PERDIDA_CITA' ? 'perdió la cita' : 'en riesgo'} (${i.cliente || 'sin cliente'})`).join('\n') +
+          (abiertos.length > 15 ? `\n…y ${abiertos.length - 15} más en la Bandeja.` : '') +
+          `\n\nJustifica con \`/justificar <viaje> <motivo>\`.`;
+      await telegramService.sendMessage(chatId, texto);
+      return NextResponse.json({ ok: true });
+    }
+
     // C. Si está autenticado y envía /logout o /salir
     if (userText === '/logout' || userText === '/salir') {
       await cerrarSesionUsuario('TELEGRAM', String(chatId));
@@ -403,6 +443,8 @@ export async function POST(request: Request) {
         `• \`/movimiento\` (o \`/andando\`) — Vehículos rodando en este momento (velocidad > 0 km/h).\n` +
         `• \`/quietos\` (o \`/detenidos\`) — Vehículos parados o estacionados (velocidad = 0 km/h).\n` +
         `• \`/eta\` (o \`/resumen\`) — Semáforo de puntualidad de la flota.\n` +
+        `• \`/citas\` — Viajes que perdieron o están por perder la cita de descargue.\n` +
+        `• \`/justificar <viaje> <motivo>\` — Registra la justificación de una cita perdida.\n` +
         `• \`/reporte\` — Genera y descarga el archivo completo en HTML / PDF.\n` +
         `• \`/estado\` (o \`/cron\`) — Diagnóstico en tiempo real del cron de Hostinger y salud del sistema.\n\n` +
         `⚡ *AUTOMATIZACIÓN & CONTROL (ADMIN):*\n` +

@@ -7,6 +7,9 @@ import {
   calcularMetricas,
   obtenerResumenViajesCompleto,
   obtenerAlarmasPendientesCompleto,
+  atenderLoteATiempoReal,
+  NOVEDAD_EN_RUTA_ID,
+  NOVEDAD_EN_RUTA_CODIGO,
 } from '../../../lib/fleet-repository';
 import {
   registrarAuditoriaDB,
@@ -1039,7 +1042,8 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
           idMonitoringOrdersAlarm: alarmaId,
           numberTrip,
           licensePlate,
-          noveltySelected: 1,
+          noveltySelected: NOVEDAD_EN_RUTA_ID,
+          codeNoveltySelected: NOVEDAD_EN_RUTA_CODIGO,
           comment: comentario,
           address,
           username: opUser,
@@ -1135,68 +1139,30 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       const limite = Math.min(Number(args?.limite) || 5, 10);
       let atendidas: any[] = [];
       let totalCandidatas = 0;
+      let omitidasMcp: Array<{ placa: string; motivo: string }> = [];
 
       try {
-        const liveData = await obtenerAlarmasPendientesCompleto(opUser);
-        const rawAlarms = liveData?.result || liveData?.data?.records || [];
+        // Requerimiento 1.1: misma regla que el piloto y el tablero (verde, En tránsito,
+        // novedad distinta de falla mecánica y vehículo en movimiento según GPS)
+        const lote = await atenderLoteATiempoReal({ usuario: opUser, canal: 'MCP_AGENT', limite, username: opUser });
+        totalCandidatas = lote.candidatas;
 
-        const candidatas = rawAlarms.filter((a: any) => {
-          const snp = String(a.state_next_point || a.stateNextPoint || '');
-          const desc = String(a.description_state_next_point || '').toUpperCase();
-          const ev = String(a.alarm_name || a.eventName || '').toUpperCase();
-          return (snp === '1' || desc.includes('A TIEMPO')) && ev.includes('SEGUIMIENTO');
-        });
-
-        totalCandidatas = candidatas.length;
-
-        if (totalCandidatas === 0) {
+        if (!lote.disponible || totalCandidatas === 0) {
           return {
             content: [
               {
                 type: 'text',
-                text: 'ℹ️ No se encontraron alarmas rutinarias de seguimiento para vehículos a tiempo en la cola actual de ControlT.',
+                text: lote.disponible
+                  ? 'ℹ️ No hay llamadas de seguimiento que cumplan las condiciones de atención automática (verde, en tránsito, sin falla mecánica). Las demás quedan para el auxiliar de tráfico.'
+                  : 'SERVICE_UNAVAILABLE: ControlT no respondió. Reintenta en unos minutos.',
               },
             ],
-            structuredContent: {
-              totalAtendidas: 0,
-              candidatas: 0,
-              operador: opUser,
-            },
+            structuredContent: { totalAtendidas: 0, candidatas: 0, operador: opUser },
           };
         }
 
-        const loteAProcesar = candidatas.slice(0, limite);
-
-        for (const c of loteAProcesar) {
-          const aId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm;
-          const trip = c.trip_number || c.tripNumber || 'N/A';
-          const plate = c.license_plate || c.vehiclePlate || 'N/A';
-          const comment = `Vehículo en tránsito normal a ${c.speed || 0} km/h. Ruta sin novedad alguna.`;
-
-          const resp = await controltClient.attendAlarm({
-            idMonitoringOrdersAlarm: aId,
-            numberTrip: trip,
-            licensePlate: plate,
-            noveltySelected: 1,
-            comment,
-            username: opUser,
-          });
-          if (isDuplicateAttend(resp)) continue;
-          const ok = isAttendSuccess(resp);
-
-          await registrarAuditoriaDB({
-            alarmaId: String(aId),
-            nroViaje: trip,
-            placa: plate,
-            novedad: 'En ruta sin novedad alguna',
-            comentario: comment,
-            canalOrigen: 'MCP_AGENT',
-            usuarioOrigen: opUser,
-            exitoso: ok,
-          });
-
-          if (ok) atendidas.push({ alarmaId: aId, placa: plate, nroViaje: trip });
-        }
+        for (const a of lote.atendidas) atendidas.push({ alarmaId: a.id, placa: a.placa, nroViaje: a.nroViaje });
+        omitidasMcp = lote.omitidas.map((o) => ({ placa: o.alarma.placa, motivo: o.motivo }));
       } catch (err: any) {
         console.error('[MCP Batch] Error en atención de lote:', err.message);
       }
@@ -1216,6 +1182,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       const texto = `✅ Se atendieron ${atendidas.length} alarmas en lote para vehículos a tiempo en ControlT.\n` +
         `• Candidatas disponibles: ${totalCandidatas}\n` +
         `• Procesadas en esta llamada: ${atendidas.length}\n` +
+        (omitidasMcp.length ? `• Omitidas por GPS (detenido o sin reporte reciente): ${omitidasMcp.length}\n` : '') +
         `• Acción atribuida y auditada para: ${opUser}`;
 
       return {
@@ -1224,6 +1191,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
           totalAtendidas: atendidas.length,
           candidatasRestantes: Math.max(0, totalCandidatas - atendidas.length),
           atendidas,
+          omitidas: omitidasMcp,
           operador: opUser,
           durationMs,
         },

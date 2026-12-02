@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+
+// El lote consulta el GPS de cada candidata antes de atenderla
+export const maxDuration = 60;
 import { requireSession } from '@/lib/auth-guard';
 import { atenderAlarmaReal, atenderLoteATiempoReal } from '@/lib/fleet-repository';
 
@@ -28,7 +31,8 @@ export async function POST(request: Request) {
       const partes = [`Se atendieron ${r.atendidas.length} alarmas.`];
       if (r.duplicadas.length) partes.push(`${r.duplicadas.length} ya estaban siendo atendidas por otro canal.`);
       if (r.fallidas.length) partes.push(`${r.fallidas.length} fueron rechazadas por ControlT.`);
-      if (r.candidatas === 0) partes.splice(0, partes.length, 'No hay llamadas de seguimiento de vehículos a tiempo pendientes.');
+      if (r.omitidas.length) partes.push(`${r.omitidas.length} quedaron para el auxiliar: el GPS indica vehículo detenido o sin reporte reciente.`);
+      if (r.candidatas === 0) partes.splice(0, partes.length, 'No hay llamadas de seguimiento que cumplan las condiciones de atención automática.');
       return NextResponse.json({
         success: r.fallidas.length === 0,
         live: true,
@@ -37,6 +41,7 @@ export async function POST(request: Request) {
         atendidas: r.atendidas,
         fallidas: r.fallidas.map((a) => a.id),
         duplicadas: r.duplicadas.map((a) => a.id),
+        omitidas: r.omitidas.map((o) => ({ id: o.alarma.id, placa: o.alarma.placa, motivo: o.motivo })),
       });
     }
 

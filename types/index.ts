@@ -20,6 +20,18 @@ export interface Viaje {
   ultimoEvento: string;
   novedadResumen?: string;
   estadoViaje: 'En Transíto' | 'Iniciado' | 'Descargando' | 'Completado';
+  /** ID de monitoreo de ControlT (id_monitoring_order). */
+  idMonitoreo?: string;
+  /** Última novedad registrada en el viaje (campo novelty de ControlT). */
+  novedadActual?: string;
+  /** Texto de ETA al destino que calcula ControlT (appointment_fulfillment). */
+  etaTexto?: string;
+  /** Sitio de entrega (destiny_location_name). */
+  destinoLugar?: string;
+  /** Último reporte GPS (ISO). */
+  ultimoReporteGps?: string;
+  latitud?: number;
+  longitud?: number;
 }
 
 export interface Alarma {
@@ -41,6 +53,12 @@ export interface Alarma {
   comentarioRegistrado?: string;
   atendidaPor?: string;
   fechaAtencion?: string;
+  /** Datos del viaje asociado (las alarmas de ControlT no traen semáforo ni estado del viaje). */
+  idMonitoreo?: string;
+  estadoViaje?: string;
+  novedadViaje?: string;
+  /** Motivos por los que NO se puede atender automáticamente (vacío = cumple las condiciones estáticas). */
+  motivosNoAutomatica?: string[];
 }
 
 export interface ResumenMetricas {
