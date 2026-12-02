@@ -45,7 +45,6 @@ export interface CicloMonitoreoResult {
   descargaControlT?: {
     viajesDeclarados: number | null;
     viajesRecibidos: number;
-    viajesFinalizadosExcluidos: number;
     alarmasDeclaradas: number | null;
     alarmasRecibidas: number;
     descargaCompleta: boolean;
@@ -96,8 +95,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   // Control de paginación: lo que ControlT declara (info.count) frente a lo recibido
   resultado.descargaControlT = {
     viajesDeclarados: resumenViajes ? resumenViajes.info.count : null,
-    viajesRecibidos: viajesCrudos ? viajesCrudos.length + (resumenViajes?.finalizadosExcluidos || 0) : 0,
-    viajesFinalizadosExcluidos: resumenViajes?.finalizadosExcluidos || 0,
+    viajesRecibidos: viajesCrudos ? viajesCrudos.length : 0,
     alarmasDeclaradas: resumenAlarmas ? resumenAlarmas.info.count : null,
     alarmasRecibidas: alarmasCrudas ? alarmasCrudas.length : 0,
     descargaCompleta: Boolean(resumenViajes?.completo && resumenAlarmas?.completo),
