@@ -1,7 +1,8 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
 import { obtenerResumenViajesCompleto, obtenerAlarmasPendientesCompleto, mapViajeControlT, atenderLoteATiempoReal } from '@/lib/fleet-repository';
 import { procesarIncidentesCita } from '@/lib/incidentes';
-import { notificarResponsables } from '@/lib/notificaciones';
+import { notificarViaje } from '@/lib/notificaciones';
+import { sincronizarDespachadores } from '@/lib/despachadores';
 import {
   getMySqlPool,
   getAllConfiguracion,
@@ -13,6 +14,8 @@ import {
 
 export interface AnomaliaCritica {
   tipo: 'FUERA_DE_RUTA' | 'ZONA_PROHIBIDA' | 'EXCESO_VELOCIDAD' | 'RETRASO_CRITICO';
+  /** ID de monitoreo del viaje: se usa para avisar a su despachador. */
+  idMonitoreo?: string;
   placa: string;
   nroViaje: string;
   conductor: string;
@@ -48,6 +51,7 @@ export interface CicloMonitoreoResult {
   candidatasPiloto?: number;
   alarmasOmitidasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
   incidentesCita?: { abiertos: number; nuevos: number; recordatorios: number; cerrados: number };
+  despachadores?: { conocidos: number; consultados: number; nuevos: number; pendientes: number };
 }
 
 /**
@@ -177,6 +181,15 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     }
   }
 
+  // Despachador de cada viaje (solo se consulta para viajes nuevos): destino de las alertas
+  if (rawTrips.length > 0) {
+    try {
+      resultado.despachadores = await sincronizarDespachadores(rawTrips);
+    } catch (err: any) {
+      console.error('[Despachadores] Error sincronizando:', err.message);
+    }
+  }
+
   // =========================================================================
   // RUTINA C: SEGUIMIENTO DE CITAS DE DESCARGUE (requerimientos 1.2 y 2.4)
   // =========================================================================
@@ -198,6 +211,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     const prioridad = String(a.priority || a.priorityName || '').toUpperCase();
     const evento = String(a.alarm_name || a.eventName || a.event || '').toUpperCase();
     const placa = String(a.license_plate || a.vehiclePlate || '').toUpperCase().trim();
+    const idMonitoreo = a.id_monitoring_order !== undefined && a.id_monitoring_order !== null ? String(a.id_monitoring_order) : undefined;
     const nroViaje = String(a.trip_number || a.tripNumber || 'N/A');
     const conductor = String(a.driver_name || a.driverName || 'Sin conductor');
     const telefono = String(a.driver_phone || a.driverPhone || a.telephone || '').trim();
@@ -210,6 +224,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     // Caso: Fuera de Ruta o Crítica
     if (evento.includes('FUERA DE RUTA') || prioridad.includes('CRITIC') || evento.includes('PANICO') || evento.includes('PÁNICO')) {
       anomaliasEncontradas.push({
+        idMonitoreo,
         tipo: 'FUERA_DE_RUTA',
         placa,
         nroViaje,
@@ -226,6 +241,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     // Caso: Zona Prohibida
     if (evento.includes('ZONA PROHIBIDA') || evento.includes('PUNTO ROJO') || evento.includes('NO AUTORIZADA')) {
       anomaliasEncontradas.push({
+        idMonitoreo,
         tipo: 'ZONA_PROHIBIDA',
         placa,
         nroViaje,
@@ -243,6 +259,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   // B.2. Escaneo en Telemetría de Viajes (Excesos de velocidad y eventos en tránsito)
   for (const v of rawTrips) {
     const placa = String(v.license_plate || v.vehiclePlate || '').toUpperCase().trim();
+    const idMonitoreo = v.id_monitoring_order !== undefined && v.id_monitoring_order !== null ? String(v.id_monitoring_order) : undefined;
     const nroViaje = String(v.trip_number || v.tripNumber || 'N/A');
     const conductor = String(v.driver_name || v.driverName || 'Sin conductor');
     const telefono = String(v.driver_phone || v.driverPhone || v.telephone || '').trim();
@@ -256,6 +273,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     // Caso: Exceso de velocidad
     if (velocidad > umbralVelocidad) {
       anomaliasEncontradas.push({
+        idMonitoreo,
         tipo: 'EXCESO_VELOCIDAD',
         placa,
         nroViaje,
@@ -272,6 +290,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     // Caso: Zona Prohibida detectada en el último reporte de viaje
     if (ultimoEvento.includes('ZONA PROHIBIDA') || ultimoEvento.includes('PUNTO ROJO')) {
       anomaliasEncontradas.push({
+        idMonitoreo,
         tipo: 'ZONA_PROHIBIDA',
         placa,
         nroViaje,
@@ -340,8 +359,8 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       ],
     ];
 
-    // Se envía a los coordinadores del cliente del viaje (o a todos si el cliente no tiene asignados)
-    const resTelegram = await notificarResponsables({ cliente: anomalia.cliente, texto: mensajeTelegram, teclado: keyboard });
+    // Al despachador del viaje (solo aviso + WhatsApp/Maps) y a los coordinadores del cliente; si no hay ninguno, a todos
+    const resTelegram = await notificarViaje({ idMonitoreo: anomalia.idMonitoreo, cliente: anomalia.cliente, texto: mensajeTelegram, teclado: keyboard });
     if (resTelegram.enviados > 0) {
       resultado.alertasNotificadasTelegram++;
 

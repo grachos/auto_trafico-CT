@@ -10,12 +10,13 @@
  *   - Si el texto no trae fechas, se usa el semáforo de ControlT (rojo = pérdida, amarillo = riesgo).
  *   - Las citas del ORIGEN (cargue) no aplican a este control.
  *   - Si el viaje vuelve a tiempo o deja de estar en tránsito, el incidente se cierra solo.
- * Los avisos se agrupan por cliente para no saturar Telegram.
+ * Los avisos van al despachador del viaje (o, si no tiene Telegram, a los coordinadores del cliente)
+ * y se agrupan por destinatario: cada persona recibe un solo mensaje con todos sus viajes.
  */
 import type { Pool } from 'mysql2/promise';
 import { getMySqlPool } from './db';
 import { normalizarTexto, semaforoDesdeControlT, parseCitaControlT, formatoDuracion } from './fleet-repository';
-import { notificarResponsables } from './notificaciones';
+import { destinoDeViaje, enviarADestino, type DestinoAlerta } from './notificaciones';
 
 export const RECORDATORIO_MINUTOS = 60;
 /** Margen mínimo entre la ETA y la cita para no considerar el viaje en riesgo. */
@@ -187,6 +188,7 @@ export async function justificarIncidente(params: {
 }
 
 function lineaIncidente(i: {
+  cliente?: string;
   placa: string;
   nroViaje: string;
   destino: string;
@@ -208,7 +210,8 @@ function lineaIncidente(i: {
   }
   const desde = i.minutos !== undefined && i.minutos > 0 ? ` Detectado hace ${formatoDuracion(i.minutos)}.` : '';
   const contacto = i.conductor ? ` Conductor: ${i.conductor}${i.telefono ? ` (${i.telefono})` : ''}.` : '';
-  return `• \`${i.placa}\` viaje \`${i.nroViaje}\` hacia ${i.destino || 'destino sin nombre'}.${tiempos}${desde}${contacto}`;
+  const cliente = i.cliente ? ` (${i.cliente})` : '';
+  return `• \`${i.placa}\` viaje \`${i.nroViaje}\`${cliente} hacia ${i.destino || 'destino sin nombre'}.${tiempos}${desde}${contacto}`;
 }
 
 function seccion(titulo: string, lineas: string[]): string {
@@ -246,12 +249,14 @@ export async function procesarIncidentesCita(
     resumen.cerrados++;
   };
 
-  // Avisos agrupados por cliente
-  type Grupo = { perdidas: string[]; riesgos: string[]; recordatorios: string[]; ids: number[] };
+  // Avisos agrupados por destinatario (despachador o cliente)
+  type Grupo = { destino: DestinoAlerta; perdidas: string[]; riesgos: string[]; recordatorios: string[]; ids: number[] };
   const grupos = new Map<string, Grupo>();
-  const grupo = (cliente: string) => {
-    if (!grupos.has(cliente)) grupos.set(cliente, { perdidas: [], riesgos: [], recordatorios: [], ids: [] });
-    return grupos.get(cliente)!;
+  const cacheDestinos = new Map<string, DestinoAlerta>();
+  const grupo = async (d: { idMonitoreo: string | null; cliente: string }) => {
+    const destino = await destinoDeViaje(d.idMonitoreo, d.cliente, cacheDestinos);
+    if (!grupos.has(destino.clave)) grupos.set(destino.clave, { destino, perdidas: [], riesgos: [], recordatorios: [], ids: [] });
+    return grupos.get(destino.clave)!;
   };
 
   const viajesVistos = new Set<string>();
@@ -281,7 +286,7 @@ export async function procesarIncidentesCita(
           [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto, d.citaProgramada, d.etaEstimada, d.retrasoMin]
         );
         resumen.nuevos++;
-        const g = grupo(d.cliente);
+        const g = await grupo(d);
         g.perdidas.push(lineaIncidente(d));
         g.ids.push(Number(ins.insertId));
       } else {
@@ -291,7 +296,7 @@ export async function procesarIncidentesCita(
       if (perdida && perdida.estado === 'ABIERTO' && Number(perdida.toca_recordar) === 1) {
         // Recuerda hasta que alguien justifique
         resumen.recordatorios++;
-        const g = grupo(d.cliente);
+        const g = await grupo(d);
         g.recordatorios.push(lineaIncidente({ ...d, minutos: Number(perdida.minutos) }));
         g.ids.push(Number(perdida.id));
       }
@@ -309,7 +314,7 @@ export async function procesarIncidentesCita(
           [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto, d.citaProgramada, d.etaEstimada, d.retrasoMin]
         );
         resumen.nuevos++;
-        const g = grupo(d.cliente);
+        const g = await grupo(d);
         g.riesgos.push(lineaIncidente(d));
         g.ids.push(Number(ins.insertId));
       }
@@ -335,19 +340,32 @@ export async function procesarIncidentesCita(
     }
   }
 
-  // Envío agrupado por cliente
+  // Envío agrupado por destinatario
   if (notificar) {
-    for (const [cliente, g] of Array.from(grupos.entries())) {
+    for (const g of Array.from(grupos.values())) {
       const cuerpo =
         seccion('Perdieron la cita de descargue', g.perdidas) +
         seccion(`En riesgo: llegan con menos de ${MARGEN_RIESGO_MIN} min de margen`, g.riesgos) +
         seccion(`Siguen sin justificación (recordatorio cada ${RECORDATORIO_MINUTOS} min)`, g.recordatorios);
       if (!cuerpo) continue;
+      const titulo =
+        g.destino.tipo === 'DESPACHADOR'
+          ? `viajes de ${g.destino.despachador}`
+          : g.destino.cliente || 'Cliente sin nombre';
       const texto =
-        `⏰ *Citas de descargue — ${cliente || 'Cliente sin nombre'}*\n\n` +
+        `⏰ *Citas de descargue — ${titulo}*\n\n` +
         cuerpo +
         `Para registrar la justificación escribe \`/justificar <viaje> <motivo>\` o hazlo desde la Bandeja.`;
-      const r = await notificarResponsables({ cliente, texto, teclado: [[{ text: '🌐 Abrir Bandeja', url: (process.env.NEXT_PUBLIC_APP_URL || 'https://auto-trafico-ct.vercel.app').replace(/\/+$/, '') }]] });
+      const textoDespachador =
+        `⏰ *Citas de descargue — tus viajes (${g.destino.despachador})*\n\n` +
+        cuerpo +
+        `Informa el motivo a tu coordinador para que quede justificado.`;
+      const r = await enviarADestino(
+        g.destino,
+        texto,
+        [[{ text: '🌐 Abrir Bandeja', url: (process.env.NEXT_PUBLIC_APP_URL || 'https://auto-trafico-ct.vercel.app').replace(/\/+$/, '') }]],
+        textoDespachador
+      );
       if (r.enviados > 0 && g.ids.length) {
         await p.query(
           `UPDATE incidentes_viaje SET ultimo_aviso = CURRENT_TIMESTAMP, avisos = avisos + 1 WHERE id IN (${g.ids.map(() => '?').join(',')})`,
