@@ -309,6 +309,36 @@ export interface RespuestaPaginada {
   data?: { records?: any[] };
   /** false si alguna página falló o se alcanzó MAX_PAGINAS antes de completar el total. */
   completo: boolean;
+  /** Viajes que ControlT entregó en el resumen pero ya están finalizados (se quitan del resultado). */
+  finalizadosExcluidos?: number;
+}
+
+/**
+ * El resumen de ControlT (resumeForUI) sigue entregando como «en tránsito» viajes que ya se finalizaron
+ * (p. ej. con la novedad manual «Viaje Finalizado»). La Rutina D los confirma en ControlT y los guarda en
+ * `viajes_finalizados`; aquí se quitan para que no cuenten en tableros, citas, piloto ni alertas.
+ */
+async function quitarViajesFinalizados(viajes: any[]): Promise<{ viajes: any[]; excluidos: number }> {
+  const p = getMySqlPool();
+  const nros = Array.from(new Set(viajes.map((v) => String(v?.trip_number || '')).filter(Boolean)));
+  if (!p || nros.length === 0) return { viajes, excluidos: 0 };
+  try {
+    const finalizados = new Set<string>();
+    for (let i = 0; i < nros.length; i += 500) {
+      const lote = nros.slice(i, i + 500);
+      const [rows]: any = await p.query(
+        `SELECT nro_viaje FROM viajes_finalizados WHERE finalizado = 1 AND nro_viaje IN (${lote.map(() => '?').join(',')})`,
+        lote
+      );
+      for (const r of rows || []) finalizados.add(String(r.nro_viaje));
+    }
+    if (finalizados.size === 0) return { viajes, excluidos: 0 };
+    const restantes = viajes.filter((v) => !finalizados.has(String(v?.trip_number || '')));
+    return { viajes: restantes, excluidos: viajes.length - restantes.length };
+  } catch {
+    // La tabla aún no existe (se crea en el primer ciclo del cron): no se filtra
+    return { viajes, excluidos: 0 };
+  }
 }
 
 /**
@@ -382,12 +412,15 @@ const claveAlarma = (a: any) => idAlarmaControlT(a);
 export async function obtenerResumenViajesCompleto(username?: string): Promise<RespuestaPaginada | null> {
   if (!controltClient.isConfigured()) return null;
   try {
-    return await descargarTodasLasPaginas(
+    const r = await descargarTodasLasPaginas(
       (size, page) => controltClient.getSummaryTrips(size, page, username),
       VIAJES_POR_PAGINA,
       claveViaje,
       'Viajes'
     );
+    if (!r) return null;
+    const { viajes, excluidos } = await quitarViajesFinalizados(r.result);
+    return { ...r, result: viajes, finalizadosExcluidos: excluidos };
   } catch (err: any) {
     console.warn('[Flota] ControlT no respondió viajes:', err.message);
     return null;
