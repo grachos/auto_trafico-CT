@@ -15,15 +15,19 @@ export interface IncidenteCita {
   telefono: string;
   destino: string;
   etaTexto: string;
+  citaProgramada: string | null;
+  etaEstimada: string | null;
+  retrasoMin: number | null;
   minutosAbierto: number;
   justificacion: string | null;
   justificadoPor: string | null;
 }
 
 function duracion(min: number): string {
-  if (min < 60) return `${min} min`;
-  const h = Math.floor(min / 60);
-  return `${h} h ${min % 60} min`;
+  const m = Math.max(0, Math.round(Math.abs(min)));
+  if (m >= 1440) return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`;
+  if (m >= 60) return `${Math.floor(m / 60)} h ${m % 60} min`;
+  return `${m} min`;
 }
 
 /**
@@ -86,11 +90,23 @@ export function CitasPanel({ incidentes, onJustificado }: { incidentes: Incident
               </a>
             )}
           </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[13px] text-[#5F7663]">
-            <span className="inline-flex items-center gap-1">
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-4 text-[13px] text-[#4F5A51]">
+            {i.citaProgramada && i.etaEstimada && i.retrasoMin !== null ? (
+              <>
+                <span>Cita {i.citaProgramada}</span>
+                <span>ETA {i.etaEstimada}</span>
+                {i.retrasoMin > 0 ? (
+                  <span className="font-semibold text-[#8A1A12]">Retraso {duracion(i.retrasoMin)}</span>
+                ) : (
+                  <span className="font-semibold text-[#7A560F]">Margen {duracion(-i.retrasoMin)}</span>
+                )}
+              </>
+            ) : (
+              i.etaTexto && <span>{i.etaTexto}</span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[#5F7663]">
               <Clock className="h-3.5 w-3.5" aria-hidden /> Detectado hace {duracion(i.minutosAbierto)}
             </span>
-            {i.etaTexto && <span>{i.etaTexto}</span>}
           </p>
           {i.estado === 'JUSTIFICADO' && (
             <p className="mt-1 text-[13px] text-[#1E5531]">

@@ -1,20 +1,25 @@
 /**
  * REQUERIMIENTOS 1.2 y 2.4 — SEGUIMIENTO DE CITAS DE DESCARGUE
  *
- * ControlT no expone la hora programada de la cita, pero sí calcula el semáforo del siguiente
- * punto contra ella (state_next_point) y la ETA al destino (appointment_fulfillment):
- *   - Viaje «En tránsito» en ROJO (tarde)        → incidente PERDIDA_CITA: aviso al coordinador del
- *     cliente y recordatorio cada RECORDATORIO_MINUTOS hasta que alguien registre una justificación.
- *   - Viaje «En tránsito» en AMARILLO (tolerancia) → incidente RIESGO_CITA: aviso preventivo único.
+ * ControlT entrega en appointment_fulfillment la ETA y la cita programada del siguiente punto:
+ * «La fecha aproximada de llegada al Destino es 02/12/2026 12:02:36 y la fecha programada es 30/11/2026 20:00:00».
+ * Para viajes «En tránsito» cuyo siguiente punto es el DESTINO (cita de descargue):
+ *   - ETA posterior a la cita            → incidente PERDIDA_CITA con el retraso exacto (ETA − cita): aviso al
+ *     coordinador del cliente y recordatorio cada RECORDATORIO_MINUTOS hasta que se registre una justificación.
+ *   - ETA con menos de MARGEN_RIESGO_MIN de margen, o semáforo en tolerancia → RIESGO_CITA: aviso preventivo único.
+ *   - Si el texto no trae fechas, se usa el semáforo de ControlT (rojo = pérdida, amarillo = riesgo).
+ *   - Las citas del ORIGEN (cargue) no aplican a este control.
  *   - Si el viaje vuelve a tiempo o deja de estar en tránsito, el incidente se cierra solo.
  * Los avisos se agrupan por cliente para no saturar Telegram.
  */
 import type { Pool } from 'mysql2/promise';
 import { getMySqlPool } from './db';
-import { normalizarTexto, semaforoDesdeControlT } from './fleet-repository';
+import { normalizarTexto, semaforoDesdeControlT, parseCitaControlT, formatoDuracion } from './fleet-repository';
 import { notificarResponsables } from './notificaciones';
 
 export const RECORDATORIO_MINUTOS = 60;
+/** Margen mínimo entre la ETA y la cita para no considerar el viaje en riesgo. */
+export const MARGEN_RIESGO_MIN = 60;
 const MAX_LINEAS_POR_SECCION = 12;
 
 export type TipoIncidente = 'PERDIDA_CITA' | 'RIESGO_CITA';
@@ -32,6 +37,11 @@ export interface Incidente {
   telefono: string;
   destino: string;
   etaTexto: string;
+  /** Cita de descargue programada y ETA, "DD/MM HH:mm" (hora local). */
+  citaProgramada: string | null;
+  etaEstimada: string | null;
+  /** ETA − cita en minutos (positivo = retraso). */
+  retrasoMin: number | null;
   minutosAbierto: number;
   avisos: number;
   justificacion: string | null;
@@ -63,6 +73,9 @@ async function asegurarTabla(p: Pool): Promise<void> {
         justificado_en TIMESTAMP NULL DEFAULT NULL,
         cerrado_en TIMESTAMP NULL DEFAULT NULL,
         motivo_cierre VARCHAR(255) NULL,
+        cita_programada VARCHAR(20) NULL,
+        eta_estimada VARCHAR(20) NULL,
+        retraso_min INT NULL,
         INDEX idx_inc_estado (estado, tipo),
         INDEX idx_inc_viaje (nro_viaje)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -71,6 +84,14 @@ async function asegurarTabla(p: Pool): Promise<void> {
     // Sin permiso CREATE: la tabla debe existir vía sql/006_incidentes_viaje.sql
     console.warn('[Incidentes] No se pudo ejecutar CREATE TABLE:', err.code || err.message);
   }
+  // Columnas agregadas después de la primera versión (MariaDB admite IF NOT EXISTS)
+  for (const col of ['cita_programada VARCHAR(20) NULL', 'eta_estimada VARCHAR(20) NULL', 'retraso_min INT NULL']) {
+    try {
+      await p.execute(`ALTER TABLE incidentes_viaje ADD COLUMN IF NOT EXISTS ${col}`);
+    } catch (err: any) {
+      console.warn('[Incidentes] No se pudo agregar columna (ejecuta sql/007_incidentes_cita.sql):', err.code || err.message);
+    }
+  }
   tablaLista = true;
 }
 
@@ -78,7 +99,12 @@ const recortar = (v: any, n: number) => String(v ?? '').slice(0, n);
 
 function datosViaje(r: any) {
   const destino = [r.destiny_location_name, r.destiny_city_name].filter(Boolean).join(', ');
+  const cita = parseCitaControlT(r.appointment_fulfillment);
   return {
+    cita,
+    citaProgramada: cita ? cita.programadaTexto : null,
+    etaEstimada: cita ? cita.etaTexto : null,
+    retrasoMin: cita ? cita.retrasoMin : null,
     idMonitoreo: r.id_monitoring_order !== undefined && r.id_monitoring_order !== null ? recortar(r.id_monitoring_order, 30) : null,
     nroViaje: recortar(r.trip_number, 20),
     placa: recortar(r.license_plate, 10),
@@ -103,6 +129,9 @@ function mapIncidente(r: any): Incidente {
     telefono: r.telefono || '',
     destino: r.destino || '',
     etaTexto: r.eta_texto || '',
+    citaProgramada: r.cita_programada ?? null,
+    etaEstimada: r.eta_estimada ?? null,
+    retrasoMin: r.retraso_min === null || r.retraso_min === undefined ? null : Number(r.retraso_min),
     minutosAbierto: Number(r.minutos || 0),
     avisos: Number(r.avisos || 0),
     justificacion: r.justificacion,
@@ -157,14 +186,29 @@ export async function justificarIncidente(params: {
   return Number(res?.affectedRows || 0);
 }
 
-function lineaIncidente(i: { placa: string; nroViaje: string; destino: string; etaTexto: string; conductor: string; telefono: string; minutos?: number }) {
-  const desde =
-    i.minutos !== undefined && i.minutos > 0
-      ? ` Detectado hace ${i.minutos >= 60 ? `${Math.floor(i.minutos / 60)} h ${i.minutos % 60} min` : `${i.minutos} min`}.`
-      : '';
+function lineaIncidente(i: {
+  placa: string;
+  nroViaje: string;
+  destino: string;
+  etaTexto: string;
+  conductor: string;
+  telefono: string;
+  citaProgramada: string | null;
+  etaEstimada: string | null;
+  retrasoMin: number | null;
+  minutos?: number;
+}) {
+  let tiempos = '';
+  if (i.citaProgramada && i.etaEstimada && i.retrasoMin !== null) {
+    tiempos =
+      ` Cita: ${i.citaProgramada}. ETA: ${i.etaEstimada}.` +
+      (i.retrasoMin > 0 ? ` Retraso: *${formatoDuracion(i.retrasoMin)}*.` : ` Margen: ${formatoDuracion(-i.retrasoMin)}.`);
+  } else if (i.etaTexto) {
+    tiempos = ` ${i.etaTexto.replace(/\s+/g, ' ').trim()}.`;
+  }
+  const desde = i.minutos !== undefined && i.minutos > 0 ? ` Detectado hace ${formatoDuracion(i.minutos)}.` : '';
   const contacto = i.conductor ? ` Conductor: ${i.conductor}${i.telefono ? ` (${i.telefono})` : ''}.` : '';
-  const eta = i.etaTexto ? ` ${i.etaTexto.replace(/\s+/g, ' ').trim()}.` : '';
-  return `• \`${i.placa}\` viaje \`${i.nroViaje}\` hacia ${i.destino || 'destino sin nombre'}.${eta}${desde}${contacto}`;
+  return `• \`${i.placa}\` viaje \`${i.nroViaje}\` hacia ${i.destino || 'destino sin nombre'}.${tiempos}${desde}${contacto}`;
 }
 
 function seccion(titulo: string, lineas: string[]): string {
@@ -218,24 +262,34 @@ export async function procesarIncidentesCita(
     viajesVistos.add(d.nroViaje);
     const enTransito = normalizarTexto(r.state_travel) === 'EN TRANSITO';
     const semaforo = semaforoDesdeControlT(r);
+    // Solo aplica a la cita de DESCARGUE (siguiente punto = destino). Sin fechas legibles se usa el semáforo.
+    const citaDestino = d.cita && d.cita.punto === 'DESTINO' ? d.cita : null;
+    const citaOrigen = d.cita && d.cita.punto === 'ORIGEN';
+    const perdio = !citaOrigen && (citaDestino ? citaDestino.retrasoMin > 0 : semaforo === 'TARDE');
+    const enRiesgo =
+      !citaOrigen && !perdio && (semaforo === 'TOLERANCIA' || (citaDestino !== null && citaDestino.retrasoMin > -MARGEN_RIESGO_MIN));
+    const valores = [d.etaTexto, d.citaProgramada, d.etaEstimada, d.retrasoMin];
     const perdida = vigentePor('PERDIDA_CITA', d.nroViaje);
     const riesgo = vigentePor('RIESGO_CITA', d.nroViaje);
 
-    if (enTransito && semaforo === 'TARDE') {
+    if (enTransito && perdio) {
       if (riesgo) await cerrar(riesgo, 'Pasó a pérdida de cita');
       if (!perdida) {
         const [ins]: any = await p.execute(
-          `INSERT INTO incidentes_viaje (tipo, id_monitoreo, nro_viaje, placa, cliente, conductor, telefono, destino, eta_texto)
-           VALUES ('PERDIDA_CITA', ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto]
+          `INSERT INTO incidentes_viaje (tipo, id_monitoreo, nro_viaje, placa, cliente, conductor, telefono, destino, eta_texto, cita_programada, eta_estimada, retraso_min)
+           VALUES ('PERDIDA_CITA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto, d.citaProgramada, d.etaEstimada, d.retrasoMin]
         );
         resumen.nuevos++;
         const g = grupo(d.cliente);
         g.perdidas.push(lineaIncidente(d));
         g.ids.push(Number(ins.insertId));
-      } else if (perdida.estado === 'ABIERTO' && Number(perdida.toca_recordar) === 1) {
-        // Actualiza la ETA y recuerda hasta que alguien justifique
-        await p.execute(`UPDATE incidentes_viaje SET eta_texto = ? WHERE id = ?`, [d.etaTexto, perdida.id]);
+      } else {
+        // Mantiene la ETA y el retraso al día en cada ciclo
+        await p.execute(`UPDATE incidentes_viaje SET eta_texto = ?, cita_programada = ?, eta_estimada = ?, retraso_min = ? WHERE id = ?`, [...valores, perdida.id]);
+      }
+      if (perdida && perdida.estado === 'ABIERTO' && Number(perdida.toca_recordar) === 1) {
+        // Recuerda hasta que alguien justifique
         resumen.recordatorios++;
         const g = grupo(d.cliente);
         g.recordatorios.push(lineaIncidente({ ...d, minutos: Number(perdida.minutos) }));
@@ -244,13 +298,15 @@ export async function procesarIncidentesCita(
       continue;
     }
 
-    if (enTransito && semaforo === 'TOLERANCIA') {
-      if (perdida) await cerrar(perdida, 'Recuperó tiempo: el semáforo pasó a tolerancia');
-      if (!riesgo) {
+    if (enTransito && enRiesgo) {
+      if (perdida) await cerrar(perdida, 'Recuperó tiempo: la ETA quedó antes de la cita');
+      if (riesgo) {
+        await p.execute(`UPDATE incidentes_viaje SET eta_texto = ?, cita_programada = ?, eta_estimada = ?, retraso_min = ? WHERE id = ?`, [...valores, riesgo.id]);
+      } else {
         const [ins]: any = await p.execute(
-          `INSERT INTO incidentes_viaje (tipo, id_monitoreo, nro_viaje, placa, cliente, conductor, telefono, destino, eta_texto)
-           VALUES ('RIESGO_CITA', ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto]
+          `INSERT INTO incidentes_viaje (tipo, id_monitoreo, nro_viaje, placa, cliente, conductor, telefono, destino, eta_texto, cita_programada, eta_estimada, retraso_min)
+           VALUES ('RIESGO_CITA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [d.idMonitoreo, d.nroViaje, d.placa, d.cliente, d.conductor, d.telefono, d.destino, d.etaTexto, d.citaProgramada, d.etaEstimada, d.retrasoMin]
         );
         resumen.nuevos++;
         const g = grupo(d.cliente);
@@ -263,6 +319,10 @@ export async function procesarIncidentesCita(
     // Ya no está en riesgo: se cierran los incidentes vigentes del viaje
     const motivo = !enTransito
       ? `El viaje pasó a estado «${r.state_travel || 'desconocido'}»`
+      : citaOrigen
+      ? 'El siguiente punto es el origen (cita de cargue)'
+      : citaDestino
+      ? `Recuperó la cita: ETA ${citaDestino.etaTexto} antes de ${citaDestino.programadaTexto}`
       : `Recuperó la cita (semáforo ${semaforo === 'A_TIEMPO' ? 'en verde' : 'sin cálculo'})`;
     if (perdida) await cerrar(perdida, motivo);
     if (riesgo) await cerrar(riesgo, motivo);
@@ -280,7 +340,7 @@ export async function procesarIncidentesCita(
     for (const [cliente, g] of Array.from(grupos.entries())) {
       const cuerpo =
         seccion('Perdieron la cita de descargue', g.perdidas) +
-        seccion('En riesgo de perder la cita (tolerancia)', g.riesgos) +
+        seccion(`En riesgo: llegan con menos de ${MARGEN_RIESGO_MIN} min de margen`, g.riesgos) +
         seccion(`Siguen sin justificación (recordatorio cada ${RECORDATORIO_MINUTOS} min)`, g.recordatorios);
       if (!cuerpo) continue;
       const texto =
