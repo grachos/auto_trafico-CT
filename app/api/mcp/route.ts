@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '../../../lib/controlt-service';
 import { safeEqual } from '../../../lib/auth-guard';
 import { getUsuarioSistemaPorDefecto } from '../../../lib/admin-config';
-import { obtenerViajesMySql, calcularMetricas } from '../../../lib/fleet-repository';
+import {
+  obtenerViajesMySql,
+  calcularMetricas,
+  obtenerResumenViajesCompleto,
+  obtenerAlarmasPendientesCompleto,
+} from '../../../lib/fleet-repository';
 import {
   registrarAuditoriaDB,
   verificarORegistrarUsuarioGlobal,
@@ -598,7 +603,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       const limite = Math.min(Number(args?.limite) || 30, 100);
 
       try {
-        const liveData = await controltClient.getSummaryTrips(200, 1, opUser);
+        const liveData = await obtenerResumenViajesCompleto(opUser);
         const rawTrips = liveData?.result || liveData?.data?.records || [];
 
         if (Array.isArray(rawTrips) && rawTrips.length > 0) {
@@ -715,7 +720,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       const busqueda = String(args?.busqueda || args?.search || '').trim().toUpperCase();
 
       try {
-        const liveData = await controltClient.getAlarmsToAttend(100, 1, opUser);
+        const liveData = await obtenerAlarmasPendientesCompleto(opUser);
         const rawAlarms = liveData?.result || liveData?.data?.records || (Array.isArray(liveData) ? liveData : []);
 
         if (Array.isArray(rawAlarms) && rawAlarms.length > 0) {
@@ -964,7 +969,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       let alreadyAttended = false;
 
       try {
-        const liveAlarmsData = await controltClient.getAlarmsToAttend(100, 1, opUser);
+        const liveAlarmsData = await obtenerAlarmasPendientesCompleto(opUser);
         const pendingList = liveAlarmsData?.result || liveAlarmsData?.data?.records || [];
 
         if (Array.isArray(pendingList)) {
@@ -1066,7 +1071,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       // 3. Verificación posterior: Re-consultar para certificar que ya no figura pendiente
       let verificado = false;
       try {
-        const recheckData = await controltClient.getAlarmsToAttend(100, 1, opUser);
+        const recheckData = await obtenerAlarmasPendientesCompleto(opUser);
         const recheckList = recheckData?.result || recheckData?.data?.records || [];
         const stillPending = Array.isArray(recheckList) && recheckList.some(
           (a: any) => String(a.id_monitoring_orders_alarm || a.id_monitoring_order_alarm || a.idAlarm) === alarmaId
@@ -1132,7 +1137,7 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       let totalCandidatas = 0;
 
       try {
-        const liveData = await controltClient.getAlarmsToAttend(100, 1, opUser);
+        const liveData = await obtenerAlarmasPendientesCompleto(opUser);
         const rawAlarms = liveData?.result || liveData?.data?.records || [];
 
         const candidatas = rawAlarms.filter((a: any) => {
