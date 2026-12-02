@@ -136,30 +136,133 @@ function extraerLista(data: any): any[] {
 // Lecturas
 // ---------------------------------------------------------------------------
 
-/** Viajes crudos de ControlT (o null si ControlT no está configurado / no respondió). */
-export async function obtenerViajesCrudosControlT(username?: string): Promise<any[] | null> {
+// ---------------------------------------------------------------------------
+// Paginación contra ControlT
+// ---------------------------------------------------------------------------
+
+const VIAJES_POR_PAGINA = 200;
+const ALARMAS_POR_PAGINA = 100;
+/** Tope de seguridad para no exceder el tiempo de ejecución de Vercel (≈2.000 viajes / 1.000 alarmas). */
+const MAX_PAGINAS = 10;
+
+export interface RespuestaPaginada {
+  info: { count: number };
+  result: any[];
+  /** Compatibilidad con código que lee la forma alternativa { data: { records } }. */
+  data?: { records?: any[] };
+  /** false si alguna página falló o se alcanzó MAX_PAGINAS antes de completar el total. */
+  completo: boolean;
+}
+
+/**
+ * Descarga todas las páginas de un listado de ControlT.
+ * - Se detiene al alcanzar info.count, al recibir una página vacía o incompleta,
+ *   o si una página no aporta registros nuevos (protege si ControlT ignorara `page`).
+ * - Deduplica por clave para no inflar conteos.
+ * - Devuelve null solo si la PRIMERA página falla (sin conexión).
+ */
+async function descargarTodasLasPaginas(
+  obtenerPagina: (size: number, page: number) => Promise<any>,
+  size: number,
+  clave: (item: any) => string,
+  etiqueta: string
+): Promise<RespuestaPaginada | null> {
+  const primera = await obtenerPagina(size, 1);
+  if (!primera) return null;
+
+  const vistos = new Set<string>();
+  const items: any[] = [];
+  const agregar = (lista: any[]): number => {
+    let nuevos = 0;
+    for (const it of lista) {
+      const k = clave(it);
+      if (k && vistos.has(k)) continue;
+      if (k) vistos.add(k);
+      items.push(it);
+      nuevos++;
+    }
+    return nuevos;
+  };
+
+  let ultima = extraerLista(primera);
+  agregar(ultima);
+  const totalDeclarado = Number(primera?.info?.count ?? primera?.total);
+  const hayTotal = Number.isFinite(totalDeclarado) && totalDeclarado > 0;
+  let completo = true;
+
+  for (let pagina = 2; ; pagina++) {
+    // Con info.count se pagina hasta completarlo (aunque ControlT devuelva páginas más cortas);
+    // sin total, se sigue mientras las páginas lleguen llenas.
+    const faltan = hayTotal ? items.length < totalDeclarado : ultima.length >= size;
+    if (!faltan) break;
+    if (pagina > MAX_PAGINAS) {
+      completo = false;
+      console.warn(`[Flota] ${etiqueta}: se alcanzó el tope de ${MAX_PAGINAS} páginas (${items.length} de ${hayTotal ? totalDeclarado : '?'}).`);
+      break;
+    }
+    const data = await obtenerPagina(size, pagina).catch(() => null);
+    if (!data) {
+      completo = false;
+      console.warn(`[Flota] ${etiqueta}: falló la página ${pagina}; se usan ${items.length} registros.`);
+      break;
+    }
+    ultima = extraerLista(data);
+    if (ultima.length === 0) break;
+    if (agregar(ultima) === 0) {
+      console.warn(`[Flota] ${etiqueta}: la página ${pagina} no trajo registros nuevos; se detiene la paginación.`);
+      break;
+    }
+  }
+
+  if (hayTotal && items.length < totalDeclarado && completo) completo = false;
+  return { info: { count: hayTotal ? totalDeclarado : items.length }, result: items, completo };
+}
+
+const claveViaje = (r: any) => String(r?.id_monitoring_order ?? r?.trip_number ?? r?.tripNumber ?? '');
+const claveAlarma = (a: any) => idAlarmaControlT(a);
+
+/** Todos los viajes activos de ControlT con forma { info, result } (null si no hay conexión). */
+export async function obtenerResumenViajesCompleto(username?: string): Promise<RespuestaPaginada | null> {
   if (!controltClient.isConfigured()) return null;
   try {
-    const data = await controltClient.getSummaryTrips(200, 1, username);
-    if (!data) return null;
-    return extraerLista(data);
+    return await descargarTodasLasPaginas(
+      (size, page) => controltClient.getSummaryTrips(size, page, username),
+      VIAJES_POR_PAGINA,
+      claveViaje,
+      'Viajes'
+    );
   } catch (err: any) {
     console.warn('[Flota] ControlT no respondió viajes:', err.message);
     return null;
   }
 }
 
-/** Alarmas pendientes crudas de ControlT (o null si no hay conexión). */
-export async function obtenerAlarmasCrudasControlT(username?: string): Promise<any[] | null> {
+/** Todas las alarmas pendientes de ControlT con forma { info, result } (null si no hay conexión). */
+export async function obtenerAlarmasPendientesCompleto(username?: string): Promise<RespuestaPaginada | null> {
   if (!controltClient.isConfigured()) return null;
   try {
-    const data = await controltClient.getAlarmsToAttend(100, 1, username);
-    if (!data) return null;
-    return extraerLista(data);
+    return await descargarTodasLasPaginas(
+      (size, page) => controltClient.getAlarmsToAttend(size, page, username),
+      ALARMAS_POR_PAGINA,
+      claveAlarma,
+      'Alarmas'
+    );
   } catch (err: any) {
     console.warn('[Flota] ControlT no respondió alarmas:', err.message);
     return null;
   }
+}
+
+/** Viajes crudos de ControlT (o null si ControlT no está configurado / no respondió). */
+export async function obtenerViajesCrudosControlT(username?: string): Promise<any[] | null> {
+  const r = await obtenerResumenViajesCompleto(username);
+  return r ? r.result : null;
+}
+
+/** Alarmas pendientes crudas de ControlT (o null si no hay conexión). */
+export async function obtenerAlarmasCrudasControlT(username?: string): Promise<any[] | null> {
+  const r = await obtenerAlarmasPendientesCompleto(username);
+  return r ? r.result : null;
 }
 
 /** Snapshot reciente de viajes en MySQL (sincronizado por el cron). */
