@@ -10,6 +10,7 @@ import {
   atenderLoteATiempoReal,
   NOVEDAD_EN_RUTA_ID,
   NOVEDAD_EN_RUTA_CODIGO,
+  elegirNovedadEnRuta,
 } from '../../../lib/fleet-repository';
 import {
   registrarAuditoriaDB,
@@ -1037,13 +1038,16 @@ async function executeTool(name: string, args: Record<string, any>, caller: Call
       let controltResult = null;
       let isSuccess = false;
 
+      // Novedad «En ruta» según el catálogo de ESTA alarma (respaldo: «En ruta sin novedad alguna», 42)
+      const novedadCatalogo = await elegirNovedadEnRuta(targetAlarm, opUser);
+
       try {
         controltResult = await controltClient.attendAlarm({
           idMonitoringOrdersAlarm: alarmaId,
           numberTrip,
           licensePlate,
-          noveltySelected: NOVEDAD_EN_RUTA_ID,
-          codeNoveltySelected: NOVEDAD_EN_RUTA_CODIGO,
+          noveltySelected: novedadCatalogo?.id ?? NOVEDAD_EN_RUTA_ID,
+          codeNoveltySelected: novedadCatalogo?.codigo ?? NOVEDAD_EN_RUTA_CODIGO,
           comment: comentario,
           address,
           username: opUser,

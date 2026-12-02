@@ -1,5 +1,5 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
-import { obtenerResumenViajesCompleto, obtenerAlarmasCrudasControlT, mapViajeControlT, atenderLoteATiempoReal } from '@/lib/fleet-repository';
+import { obtenerResumenViajesCompleto, obtenerAlarmasPendientesCompleto, mapViajeControlT, atenderLoteATiempoReal } from '@/lib/fleet-repository';
 import { procesarIncidentesCita } from '@/lib/incidentes';
 import { notificarResponsables } from '@/lib/notificaciones';
 import {
@@ -38,6 +38,13 @@ export interface CicloMonitoreoResult {
   detallesAnomalias: AnomaliaCritica[];
   controltDisponible?: boolean;
   omitido?: string;
+  descargaControlT?: {
+    viajesDeclarados: number | null;
+    viajesRecibidos: number;
+    alarmasDeclaradas: number | null;
+    alarmasRecibidas: number;
+    descargaCompleta: boolean;
+  };
   candidatasPiloto?: number;
   alarmasOmitidasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
   incidentesCita?: { abiertos: number; nuevos: number; recordatorios: number; cerrados: number };
@@ -74,10 +81,19 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   //    se omite el ciclo para no sincronizar ni alertar sobre información falsa.
   const resumenViajes = await obtenerResumenViajesCompleto();
   const viajesCrudos = resumenViajes ? resumenViajes.result : null;
-  const alarmasCrudas = await obtenerAlarmasCrudasControlT();
+  const resumenAlarmas = await obtenerAlarmasPendientesCompleto();
+  const alarmasCrudas = resumenAlarmas ? resumenAlarmas.result : null;
   const rawTrips: any[] = viajesCrudos || [];
   const rawAlarms: any[] = alarmasCrudas || [];
   resultado.controltDisponible = viajesCrudos !== null || alarmasCrudas !== null;
+  // Control de paginación: lo que ControlT declara (info.count) frente a lo recibido
+  resultado.descargaControlT = {
+    viajesDeclarados: resumenViajes ? resumenViajes.info.count : null,
+    viajesRecibidos: viajesCrudos ? viajesCrudos.length : 0,
+    alarmasDeclaradas: resumenAlarmas ? resumenAlarmas.info.count : null,
+    alarmasRecibidas: alarmasCrudas ? alarmasCrudas.length : 0,
+    descargaCompleta: Boolean(resumenViajes?.completo && resumenAlarmas?.completo),
+  };
 
   if (!resultado.controltDisponible) {
     resultado.omitido = 'ControlT no está configurado o no respondió; ciclo omitido (sin datos de ejemplo).';

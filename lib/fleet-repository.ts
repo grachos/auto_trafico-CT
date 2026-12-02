@@ -20,8 +20,10 @@ export const VIAJES_FRESCURA_MINUTOS = 30;
 /** Condición SQL para viajes vigentes (actualizados por el cron recientemente). */
 export const SQL_VIAJES_VIGENTES = `actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_MINUTOS} MINUTE)`;
 /**
- * Novedad que se registra al atender "en ruta". En el catálogo de ControlT de la empresa
- * corresponde a «En ruta sin novedad alguna» (idNovelty 42, código 60).
+ * Novedad que se registra al atender "en ruta" (requerimiento 1.1: «En ruta»).
+ * El catálogo de ControlT cambia según el tipo de alarma, así que se consulta por alarma
+ * (ver elegirNovedadEnRuta). Preferencia: «En ruta» (propia de la empresa, id 1180);
+ * respaldo: «En ruta sin novedad alguna» (id 42, código 60).
  */
 export const NOVEDAD_EN_RUTA = 'En ruta sin novedad alguna';
 export const NOVEDAD_EN_RUTA_ID = 42;
@@ -540,6 +542,39 @@ export function esCandidataLoteATiempo(a: any): boolean {
   return motivosNoAtencionAutomatica(a).length === 0;
 }
 
+export interface NovedadControlT {
+  id: number;
+  codigo: string;
+  nombre: string;
+}
+
+const cacheNovedades = new Map<string, { novedad: NovedadControlT | null; expira: number }>();
+const CACHE_NOVEDADES_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Busca en el catálogo de novedades de ESA alarma la novedad «En ruta» (exacta) y, si no existe,
+ * «En ruta sin novedad alguna». Se guarda en caché por tipo de alarma (id_alarm) durante 6 horas.
+ * Devuelve null si el catálogo no trae ninguna de las dos o no se pudo consultar.
+ */
+export async function elegirNovedadEnRuta(alarmaCruda: any, username?: string): Promise<NovedadControlT | null> {
+  const idAlarma = idAlarmaControlT(alarmaCruda);
+  if (!idAlarma) return null;
+  const clave = String(alarmaCruda?.id_alarm ?? `alarma:${idAlarma}`);
+  const enCache = cacheNovedades.get(clave);
+  if (enCache && enCache.expira > Date.now()) return enCache.novedad;
+
+  const data: any = await controltClient.getNoveltiesByAlarm(idAlarma, username).catch(() => null);
+  if (!data) return null; // no se cachea un fallo de consulta
+  const lista: any[] = extraerLista(data);
+  const buscar = (nombre: string) => lista.find((n) => normalizarTexto(n?.name) === nombre && n?.isActive !== false);
+  const elegida = buscar('EN RUTA') || buscar('EN RUTA SIN NOVEDAD ALGUNA');
+  const novedad: NovedadControlT | null = elegida
+    ? { id: Number(elegida.idNovelty), codigo: String(elegida.code ?? ''), nombre: String(elegida.name) }
+    : null;
+  cacheNovedades.set(clave, { novedad, expira: Date.now() + CACHE_NOVEDADES_MS });
+  return novedad;
+}
+
 export type ResultadoAtencion =
   | { estado: 'OK'; alarma: Alarma; respuesta: any }
   | { estado: 'DUPLICADA'; alarma: Alarma; mensaje: string }
@@ -553,14 +588,23 @@ async function atenderCruda(
 ): Promise<ResultadoAtencion> {
   const alarma = mapAlarmaControlT(cruda);
   const comentario = ctx.comentario || COMENTARIO_EN_RUTA;
+  const novedad = await elegirNovedadEnRuta(cruda, ctx.username);
+  if (!novedad) {
+    return {
+      estado: 'FALLIDA',
+      alarma,
+      respuesta: null,
+      mensaje: 'No se encontró la novedad «En ruta» en el catálogo de ControlT para esta alarma; queda para el auxiliar.',
+    };
+  }
   let respuesta: any = null;
   try {
     respuesta = await controltClient.attendAlarm({
       idMonitoringOrdersAlarm: alarma.id,
       numberTrip: alarma.nroViaje,
       licensePlate: alarma.placa,
-      noveltySelected: NOVEDAD_EN_RUTA_ID,
-      codeNoveltySelected: NOVEDAD_EN_RUTA_CODIGO,
+      noveltySelected: novedad.id,
+      codeNoveltySelected: novedad.codigo,
       comment: comentario,
       address: alarma.ubicacion,
       username: ctx.username,
@@ -578,7 +622,7 @@ async function atenderCruda(
     alarmaId: alarma.id,
     nroViaje: alarma.nroViaje,
     placa: alarma.placa,
-    novedad: NOVEDAD_EN_RUTA,
+    novedad: novedad.nombre,
     comentario,
     canalOrigen: ctx.canal,
     usuarioOrigen: ctx.usuario,
@@ -588,7 +632,7 @@ async function atenderCruda(
   const atendida: Alarma = {
     ...alarma,
     estado: ok ? 'ATENDIDA' : 'PENDIENTE',
-    novedadAplicada: NOVEDAD_EN_RUTA,
+    novedadAplicada: novedad.nombre,
     comentarioRegistrado: comentario,
     atendidaPor: ctx.usuario,
   };
@@ -689,6 +733,7 @@ export async function atenderLoteATiempoReal(params: {
     const r = await atenderCruda(c, { usuario: params.usuario, canal: params.canal, username: params.username, comentario: COMENTARIO_EN_RUTA });
     if (r.estado === 'OK') atendidas.push(r.alarma);
     else if (r.estado === 'DUPLICADA') duplicadas.push(r.alarma);
+    else if (r.estado === 'FALLIDA' && r.respuesta === null) omitidas.push({ alarma: r.alarma, motivo: r.mensaje });
     else if (r.estado === 'FALLIDA') fallidas.push(r.alarma);
   }
   return { disponible: true, candidatas: candidatas.length, atendidas, fallidas, duplicadas, omitidas };

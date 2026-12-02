@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth-guard';
 import { controltClient } from '@/lib/controlt-service';
+import { normalizarTexto, elegirNovedadEnRuta } from '@/lib/fleet-repository';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,8 +17,9 @@ const SENSIBLE = /(name|nombre|driver|conductor|phone|tel|document|cedula|email|
 const CAMPO_USUARIO = /(user|usuario|despach|dispatch|creat|coordin|attended|review|assign)/i;
 const CAMPO_CONDUCTOR = /(driver|conductor)/i;
 
+/** Campo de un usuario interno de la empresa (despachador, revisor, quien atendió): se muestra al admin. */
 function esCorreoInterno(clave: string, valor: any): boolean {
-  return CAMPO_USUARIO.test(clave) && !CAMPO_CONDUCTOR.test(clave) && typeof valor === 'string' && valor.includes('@');
+  return CAMPO_USUARIO.test(clave) && !CAMPO_CONDUCTOR.test(clave) && typeof valor === 'string';
 }
 
 function describir(valor: any, clave: string): string {
@@ -25,7 +27,8 @@ function describir(valor: any, clave: string): string {
   if (Array.isArray(valor)) return `array[${valor.length}]`;
   const tipo = typeof valor;
   if (tipo === 'object') return `object{${Object.keys(valor).slice(0, 12).join(',')}}`;
-  if (esCorreoInterno(clave, valor)) return `${tipo}: ${valor}`;
+  if (esCorreoInterno(clave, valor)) return valor.trim() === '' ? `${tipo}: (vacío)` : `${tipo}: ${valor}`;
+  if (tipo === 'string' && String(valor).trim() === '') return 'string: (vacío)';
   if (SENSIBLE.test(clave)) return `${tipo} (oculto)`;
   const s = String(valor);
   return `${tipo}: ${s.length > 60 ? s.slice(0, 60) + '…' : s}`;
@@ -72,7 +75,7 @@ function usuariosInternos(valor: any, ruta = '', nivel = 0, salida: Record<strin
     for (const [k, v] of Object.entries(valor)) {
       const r = ruta ? `${ruta}.${k}` : k;
       if (v && typeof v === 'object') usuariosInternos(v, r, nivel + 1, salida);
-      else if (esCorreoInterno(k, v)) salida[r] = String(v);
+      else if (esCorreoInterno(k, v)) salida[r] = String(v).trim() === '' ? '(vacío)' : String(v);
     }
   }
   return salida;
@@ -101,7 +104,7 @@ export async function GET(request: Request) {
     const lm = lista(muestra);
     const conteoUsername: Record<string, number> = {};
     for (const v of lm) {
-      const u = typeof v?.username === 'string' && v.username.includes('@') ? v.username : '(vacío o no es correo)';
+      const u = typeof v?.username === 'string' && v.username.trim() !== '' ? v.username : '(vacío)';
       conteoUsername[u] = (conteoUsername[u] || 0) + 1;
     }
     const ids: string[] = idPedido
@@ -114,7 +117,7 @@ export async function GET(request: Request) {
       detalles.push({
         idMonitoringOrder: id,
         viaje: delResumen?.trip_number ?? null,
-        usernameEnResumen: esCorreoInterno('username', delResumen?.username) ? delResumen.username : null,
+        usernameEnResumen: typeof delResumen?.username === 'string' ? delResumen.username || '(vacío)' : null,
         usuariosEnDetalle: usuariosInternos(det),
         fechasEnDetalle: Object.fromEntries(
           Object.entries(aplanar(det)).filter(([k, v]) => /(date|fecha|load|unload|cargue|descargue|appointment|cita)/i.test(k) && v !== 'null')
@@ -145,12 +148,23 @@ export async function GET(request: Request) {
       salida.bitacora_viaje = { registros: lb.length, campos: esquema(lb), crudoSiNoEsLista: lb.length ? undefined : describir(bitacora, 'bitacora') };
     }
 
-    const idAlarma = la[0]?.id_monitoring_orders_alarm ?? la[0]?.id_monitoring_order_alarm;
+    // Catálogo de una LLAMADA DE SEGUIMIENTO (cada tipo de alarma tiene su propio catálogo)
+    const todasAlarmas = lista(await controltClient.getAlarmsToAttend(100, 1));
+    const seguimiento = todasAlarmas.find((a: any) => normalizarTexto(a?.alarm_name).includes('SEGUIMIENTO')) || la[0];
+    const idAlarma = seguimiento?.id_monitoring_orders_alarm ?? seguimiento?.id_monitoring_order_alarm;
     if (idAlarma) {
       const novedades = await controltClient.getNoveltiesByAlarm(idAlarma);
       const ln = lista(novedades);
       // El catálogo de novedades no es sensible: se devuelve completo para conocer IDs y códigos
-      salida.catalogo_novedades = { registros: ln.length, items: ln.slice(0, 40), crudoSiNoEsLista: ln.length ? undefined : novedades };
+      const elegida = seguimiento ? await elegirNovedadEnRuta(seguimiento) : null;
+      salida.catalogo_novedades = {
+        alarmaConsultada: { id: String(idAlarma), tipo: seguimiento?.alarm_name ?? null },
+        novedadQueUsaraElPiloto: elegida,
+        registros: ln.length,
+        enRuta: ln.filter((n: any) => normalizarTexto(n?.name).startsWith('EN RUTA')),
+        items: ln.slice(0, 100).map((n: any) => ({ idNovelty: n.idNovelty, name: n.name, code: n.code })),
+        crudoSiNoEsLista: ln.length ? undefined : novedades,
+      };
     }
 
     const placa = lv[0]?.license_plate;

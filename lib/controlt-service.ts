@@ -633,7 +633,7 @@ export class ControlTApiClient {
     const apiBase = this.getApiBaseUrl();
 
     try {
-      const url = `${apiBase}/Alarms/attend/NoveltiesByAlarm/${idMonitoringOrderAlarm}?search=&size=50&page=1`;
+      const url = `${apiBase}/Alarms/attend/NoveltiesByAlarm/${idMonitoringOrderAlarm}?search=&size=200&page=1`;
       let res = await fetch(url, { method: 'GET', headers });
 
       if (res.status === 401) {
