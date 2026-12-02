@@ -1,6 +1,6 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
 import { obtenerViajesCrudosControlT, obtenerAlarmasCrudasControlT, mapViajeControlT } from '@/lib/fleet-repository';
-import { telegramService } from '@/lib/telegram-service';
+import { notificarResponsables } from '@/lib/notificaciones';
 import {
   getMySqlPool,
   getAllConfiguracion,
@@ -350,8 +350,9 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       ],
     ];
 
-    const resTelegram = await telegramService.broadcastAlert(mensajeTelegram, keyboard);
-    if (resTelegram.sent > 0) {
+    // Se envía a los coordinadores del cliente del viaje (o a todos si el cliente no tiene asignados)
+    const resTelegram = await notificarResponsables({ cliente: anomalia.cliente, texto: mensajeTelegram, teclado: keyboard });
+    if (resTelegram.enviados > 0) {
       resultado.alertasNotificadasTelegram++;
 
       // Guardar en la base de datos de alertas notificadas SOLO cuando se despachó con éxito
