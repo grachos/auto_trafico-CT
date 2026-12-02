@@ -148,7 +148,7 @@ export function DespachadoresPanel() {
           {sinVincular.length > 0 && (
             <p className="px-4 pt-3 text-[13px] text-[#8A1A12] sm:px-5">
               {sinVincular.length} {sinVincular.length === 1 ? 'despachador con viajes activos no recibe' : 'despachadores con viajes activos no reciben'} alertas
-              todavía. Mientras tanto, las alertas de esos viajes van a los coordinadores del cliente.
+              todavía. Mientras tanto, las alertas de esos viajes van a todos los usuarios con Telegram.
             </p>
           )}
           <div className="overflow-x-auto">

@@ -359,7 +359,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       ],
     ];
 
-    // Al despachador del viaje (solo aviso + WhatsApp/Maps) y a los coordinadores del cliente; si no hay ninguno, a todos
+    // Al despachador del viaje (solo aviso + WhatsApp/Maps); si no vinculó Telegram, a todos los usuarios con Telegram
     const resTelegram = await notificarViaje({ idMonitoreo: anomalia.idMonitoreo, cliente: anomalia.cliente, texto: mensajeTelegram, teclado: keyboard });
     if (resTelegram.enviados > 0) {
       resultado.alertasNotificadasTelegram++;

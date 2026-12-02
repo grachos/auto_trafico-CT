@@ -2,12 +2,12 @@
  * Enrutamiento de alertas al responsable del viaje.
  *  - El DESPACHADOR del viaje (DetailsAlarm.username de ControlT), si vinculó su Telegram.
  *    Recibe SOLO el aviso (sin botones ni comandos): no es usuario de ToCIE.
- *  - Los coordinadores del cliente (usuarios de ToCIE), que pueden justificar y atender.
- *  - Si no hay ni despachador vinculado ni coordinadores, se envía a todos los usuarios con Telegram.
+ *  - Si el despachador no ha vinculado Telegram, se envía a todos los usuarios de ToCIE con Telegram.
+ * La justificación se registra en la Bandeja (o con /justificar) por los usuarios de ToCIE.
  * En todos los casos se añade el chat de supervisión global si está configurado.
  */
 import { telegramService } from './telegram-service';
-import { getConfiguracion, obtenerChatsCoordinadores } from './db';
+import { getConfiguracion } from './db';
 import { chatsDeDespachador, despachadoresDeViajes } from './despachadores';
 
 async function chatGlobal(): Promise<string> {
@@ -43,24 +43,10 @@ async function enviarAChats(chats: Set<string>, texto: string, teclado?: any[]):
   return enviados;
 }
 
-/** Envío por cliente: coordinadores del cliente o, si no hay, todos. */
-export async function notificarResponsables(params: {
-  cliente: string;
-  texto: string;
-  teclado?: any[];
-}): Promise<{ enviados: number; destino: 'COORDINADORES' | 'TODOS' }> {
-  const chats = new Set(await obtenerChatsCoordinadores(params.cliente));
-  if (chats.size === 0) {
-    const r = await telegramService.broadcastAlert(params.texto, params.teclado);
-    return { enviados: r.sent, destino: 'TODOS' };
-  }
-  return { enviados: await enviarAChats(chats, params.texto, params.teclado), destino: 'COORDINADORES' };
-}
-
 export interface DestinoAlerta {
   /** Clave para agrupar avisos de un mismo destinatario en un solo mensaje. */
   clave: string;
-  tipo: 'DESPACHADOR' | 'CLIENTE';
+  tipo: 'DESPACHADOR' | 'CLIENTE';  // CLIENTE = sin despachador vinculado (va a todos)
   despachador: string | null;
   cliente: string;
   /** Chats del despachador (solo cuando tipo = DESPACHADOR). */
@@ -103,26 +89,24 @@ export async function enviarADestino(
   texto: string,
   teclado?: any[],
   textoDespachador?: string
-): Promise<{ enviados: number; destino: 'DESPACHADOR' | 'COORDINADORES' | 'TODOS' }> {
-  const coordinadores = new Set(await obtenerChatsCoordinadores(destino.cliente));
-  const despachador = destino.tipo === 'DESPACHADOR' ? destino.chats.filter((c) => !coordinadores.has(c)) : [];
-
-  if (despachador.length === 0 && coordinadores.size === 0 && destino.tipo !== 'DESPACHADOR') {
-    const r = await telegramService.broadcastAlert(texto, teclado);
-    return { enviados: r.sent, destino: 'TODOS' };
-  }
-
-  let enviados = 0;
-  for (const chat of despachador) {
-    try {
-      const res: any = await telegramService.sendMessage(chat, textoDespachador || texto, tecladoDespachador(teclado));
-      if (res && res.ok) enviados++;
-    } catch (err: any) {
-      console.warn(`[Notificaciones] Error enviando al despachador ${destino.despachador}:`, err.message);
+): Promise<{ enviados: number; destino: 'DESPACHADOR' | 'TODOS' }> {
+  if (destino.tipo === 'DESPACHADOR' && destino.chats.length) {
+    let enviados = 0;
+    for (const chat of destino.chats) {
+      try {
+        const res: any = await telegramService.sendMessage(chat, textoDespachador || texto, tecladoDespachador(teclado));
+        if (res && res.ok) enviados++;
+      } catch (err: any) {
+        console.warn(`[Notificaciones] Error enviando al despachador ${destino.despachador}:`, err.message);
+      }
     }
+    // Copia completa al chat de supervisión global, si está configurado
+    const global = await chatGlobal();
+    if (global && !destino.chats.includes(global)) enviados += await enviarAChats(new Set(), texto, teclado);
+    return { enviados, destino: 'DESPACHADOR' };
   }
-  enviados += await enviarAChats(coordinadores, texto, teclado);
-  return { enviados, destino: destino.tipo === 'DESPACHADOR' ? 'DESPACHADOR' : 'COORDINADORES' };
+  const r = await telegramService.broadcastAlert(texto, teclado);
+  return { enviados: r.sent, destino: 'TODOS' };
 }
 
 /** Atajo: alerta de un solo viaje. */
