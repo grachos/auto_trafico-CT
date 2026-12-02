@@ -568,7 +568,9 @@ export async function elegirNovedadEnRuta(alarmaCruda: any, username?: string): 
   if (!data) return null; // no se cachea un fallo de consulta
   const lista: any[] = extraerLista(data);
   const buscar = (nombre: string) => lista.find((n) => normalizarTexto(n?.name) === nombre && n?.isActive !== false);
-  const elegida = buscar('EN RUTA') || buscar('EN RUTA SIN NOVEDAD ALGUNA');
+  // «En ruta sin novedad alguna» (42) es la que ControlT acepta desde el piloto; «En ruta» (1180, con código
+  // truncado en el catálogo) fue rechazada el 02/12/2026, por eso queda solo como respaldo.
+  const elegida = buscar('EN RUTA SIN NOVEDAD ALGUNA') || buscar('EN RUTA');
   const novedad: NovedadControlT | null = elegida
     ? { id: Number(elegida.idNovelty), codigo: String(elegida.code ?? ''), nombre: String(elegida.name) }
     : null;
@@ -595,7 +597,7 @@ async function atenderCruda(
       estado: 'FALLIDA',
       alarma,
       respuesta: null,
-      mensaje: 'No se encontró la novedad «En ruta» en el catálogo de ControlT para esta alarma; queda para el auxiliar.',
+      mensaje: 'No se encontró la novedad «En ruta sin novedad alguna» en el catálogo de ControlT para esta alarma; queda para el auxiliar.',
     };
   }
   let respuesta: any = null;
@@ -618,7 +620,23 @@ async function atenderCruda(
     return { estado: 'DUPLICADA', alarma, mensaje: respuesta.error };
   }
 
-  const ok = isAttendSuccess(respuesta);
+  let ok = isAttendSuccess(respuesta);
+  let verificadaEnCola = false;
+  // Si ControlT no lo confirmó pero tampoco devolvió un error HTTP, se verifica en la cola:
+  // si la alarma ya no está pendiente, la atención quedó guardada.
+  if (!ok && respuesta && !(respuesta.httpStatus >= 400)) {
+    const cola = await obtenerAlarmasCrudasControlT(ctx.username).catch(() => null);
+    if (cola && !cola.some((a: any) => idAlarmaControlT(a) === alarma.id)) {
+      ok = true;
+      verificadaEnCola = true;
+    }
+  }
+  if (!ok) {
+    console.warn(
+      `[Atención] ControlT no confirmó la alarma ${alarma.id} (${alarma.placa}). Respuesta:`,
+      JSON.stringify(respuesta)?.slice(0, 500)
+    );
+  }
   await registrarAuditoriaDB({
     alarmaId: alarma.id,
     nroViaje: alarma.nroViaje,
@@ -637,12 +655,15 @@ async function atenderCruda(
     comentarioRegistrado: comentario,
     atendidaPor: ctx.usuario,
   };
-  if (ok) return { estado: 'OK', alarma: atendida, respuesta };
+  if (ok) return { estado: 'OK', alarma: atendida, respuesta: verificadaEnCola ? { ...respuesta, verificadaEnCola: true } : respuesta };
+  const detalle = respuesta
+    ? ` (HTTP ${respuesta.httpStatus ?? '?'}: ${String(respuesta.cuerpo ?? respuesta.message ?? respuesta.error ?? JSON.stringify(respuesta)).slice(0, 160)})`
+    : ' (sin respuesta)';
   return {
     estado: 'FALLIDA',
     alarma: atendida,
     respuesta,
-    mensaje: respuesta?.error || 'ControlT no confirmó la atención.',
+    mensaje: respuesta?.error || `ControlT no confirmó la atención${detalle}.`,
   };
 }
 
