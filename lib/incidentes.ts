@@ -5,12 +5,12 @@
  * «La fecha aproximada de llegada al Destino es 02/12/2026 12:02:36 y la fecha programada es 30/11/2026 20:00:00».
  * Para viajes «En tránsito» cuyo siguiente punto es el DESTINO (cita de descargue):
  *   - ETA posterior a la cita            → incidente PERDIDA_CITA con el retraso exacto (ETA − cita): aviso al
- *     coordinador del cliente y recordatorio cada RECORDATORIO_MINUTOS hasta que se registre una justificación.
+ *     despachador y recordatorio cada RECORDATORIO_MINUTOS hasta que se registre una justificación.
  *   - ETA con menos de MARGEN_RIESGO_MIN de margen, o semáforo en tolerancia → RIESGO_CITA: aviso preventivo único.
  *   - Si el texto no trae fechas, se usa el semáforo de ControlT (rojo = pérdida, amarillo = riesgo).
  *   - Las citas del ORIGEN (cargue) no aplican a este control.
  *   - Si el viaje vuelve a tiempo o deja de estar en tránsito, el incidente se cierra solo.
- * Los avisos van al despachador del viaje (o, si no tiene Telegram, a los coordinadores del cliente)
+ * Los avisos van al despachador del viaje (o, si no vinculó Telegram, a todos los usuarios con Telegram)
  * y se agrupan por destinatario: cada persona recibe un solo mensaje con todos sus viajes.
  */
 import type { Pool } from 'mysql2/promise';
@@ -359,7 +359,7 @@ export async function procesarIncidentesCita(
       const textoDespachador =
         `⏰ *Citas de descargue — tus viajes (${g.destino.despachador})*\n\n` +
         cuerpo +
-        `Informa el motivo a tu coordinador para que quede justificado.`;
+        `Informa el motivo a la torre de control para que quede justificado.`;
       const r = await enviarADestino(
         g.destino,
         texto,
