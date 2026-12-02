@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS incidentes_viaje (
   justificado_en TIMESTAMP NULL DEFAULT NULL,
   cerrado_en TIMESTAMP NULL DEFAULT NULL,
   motivo_cierre VARCHAR(255) NULL,
+  cita_programada VARCHAR(20) NULL,
+  eta_estimada VARCHAR(20) NULL,
+  retraso_min INT NULL,
   INDEX idx_inc_estado (estado, tipo),
   INDEX idx_inc_viaje (nro_viaje)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -69,6 +69,54 @@ export function parseFechaControlT(v: any): Date | null {
   return isNaN(d.getTime()) ? null : d;
 }
 
+export interface CitaControlT {
+  /** A qué punto se refiere la cita: DESTINO (descargue) u ORIGEN (cargue). */
+  punto: 'DESTINO' | 'ORIGEN';
+  /** Fechas locales (hora Colombia) guardadas como Date "ingenua" en UTC para poder restarlas. */
+  eta: Date;
+  programada: Date;
+  /** ETA − cita programada, en minutos (positivo = llega tarde). */
+  retrasoMin: number;
+  etaTexto: string;
+  programadaTexto: string;
+}
+
+/**
+ * Lee el texto de appointment_fulfillment de ControlT, por ejemplo:
+ * «La fecha aproximada de llegada al Destino es 02/12/2026 12:02:36 y la fecha programada es 30/11/2026 20:00:00».
+ * Las fechas vienen en formato DD/MM/YYYY y hora local.
+ */
+export function parseCitaControlT(texto: any): CitaControlT | null {
+  const t = String(texto ?? '');
+  const m = t.match(
+    /llegada al (destino|origen)\s+es\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?.*?programada\s+es\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/i
+  );
+  if (!m) return null;
+  const fecha = (d: string, mo: string, y: string, h: string, mi: string, se?: string) =>
+    new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(se || 0)));
+  const eta = fecha(m[2], m[3], m[4], m[5], m[6], m[7]);
+  const programada = fecha(m[8], m[9], m[10], m[11], m[12], m[13]);
+  if (isNaN(eta.getTime()) || isNaN(programada.getTime())) return null;
+  const corto = (d: Date) =>
+    `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  return {
+    punto: m[1].toLowerCase() === 'destino' ? 'DESTINO' : 'ORIGEN',
+    eta,
+    programada,
+    retrasoMin: Math.round((eta.getTime() - programada.getTime()) / 60000),
+    etaTexto: corto(eta),
+    programadaTexto: corto(programada),
+  };
+}
+
+/** "1 d 4 h", "3 h 20 min" o "45 min". */
+export function formatoDuracion(min: number): string {
+  const m = Math.max(0, Math.round(Math.abs(min)));
+  if (m >= 1440) return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`;
+  if (m >= 60) return `${Math.floor(m / 60)} h ${m % 60} min`;
+  return `${m} min`;
+}
+
 export function semaforoDesdeControlT(r: any): SemaforoETA {
   const snp = String(r?.state_next_point ?? r?.stateNextPoint ?? '');
   const desc = String(r?.description_state_next_point || '').toUpperCase();
@@ -97,8 +145,11 @@ export function mapViajeControlT(r: any): Viaje {
     cliente: String(r.company_customer_name || r.customerName || 'General'),
     origen: String(r.origin_city_name || r.origin || 'Origen'),
     destino: String(r.destiny_city_name || r.destination || 'Destino'),
-    citaProgramada: String(r.appointment_fulfillment || r.appointmentDate || 'N/A'),
-    etaEstimada: String(r.latest_gps_report_Controlt || r.etaDate || 'N/A'),
+    citaProgramada: (() => {
+      const c = parseCitaControlT(r.appointment_fulfillment);
+      return c ? `${c.punto === 'DESTINO' ? 'Descargue' : 'Cargue'} ${c.programadaTexto}` : 'N/A';
+    })(),
+    etaEstimada: parseCitaControlT(r.appointment_fulfillment)?.etaTexto || 'N/A',
     semaforoETA: semaforoDesdeControlT(r),
     porcentajeRuta: Number(r.percentage_travel || r.routePercentage || 0),
     velocidadKmh: Number(r.speed || 0),

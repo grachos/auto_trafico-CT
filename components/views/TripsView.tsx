@@ -41,6 +41,8 @@ export function TripsView({
         Origen: v.origen,
         Destino: v.destino,
         Semáforo: SEMAFORO[v.semaforoETA]?.etiqueta || v.semaforoETA,
+        Cita: v.citaProgramada,
+        ETA: v.etaEstimada,
         'Avance %': v.porcentajeRuta,
         Novedad: v.novedadActual || '',
         'Estado del viaje': v.estadoViaje,
@@ -102,13 +104,14 @@ export function TripsView({
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] text-left text-[13px]">
+          <table className="w-full min-w-[960px] text-left text-[13px]">
             <thead className="text-[12px] text-[#5F7663]">
               <tr className="border-b border-[#E8EFE9]">
                 <th scope="col" className="px-5 py-2.5 font-medium">Vehículo</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Conductor y cliente</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Ruta</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Semáforo</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Cita y ETA</th>
                 <th scope="col" className="px-3 py-2.5 text-right font-medium">Avance</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Novedad</th>
                 <th scope="col" className="px-5 py-2.5 font-medium">Ubicación</th>
@@ -130,6 +133,16 @@ export function TripsView({
                   </td>
                   <td className="px-3 py-2.5">
                     <SemaforoChip estado={v.semaforoETA} />
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-[12px] text-[#4F5A51]">
+                    {v.citaProgramada !== 'N/A' ? (
+                      <>
+                        <div>{v.citaProgramada}</div>
+                        <div className="text-[#5F7663]">ETA {v.etaEstimada}</div>
+                      </>
+                    ) : (
+                      <span className="text-[#8A968C]">Sin dato</span>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{Math.round(v.porcentajeRuta)}%</td>
                   <td className="px-3 py-2.5 text-[#4F5A51]">{v.novedadActual || ''}</td>
