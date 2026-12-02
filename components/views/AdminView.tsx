@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { DespachadoresPanel } from './DespachadoresPanel';
 import { Users, KeyRound, Trash2, Plus, Stethoscope } from 'lucide-react';
 
 interface Coordinador {
@@ -147,11 +148,13 @@ export function AdminView({
           </div>
         </section>
 
+        <DespachadoresPanel />
+
         <section className="rounded-lg border border-[#D2DFD4] bg-white">
           <div className="border-b border-[#E8EFE9] px-4 py-3 sm:px-5">
             <h2 className="text-[15px] font-semibold text-[#263028]">Coordinadores por cliente</h2>
             <p className="mt-0.5 text-[13px] text-[#5F7663]">
-              Las alertas de cada viaje llegan al Telegram de los coordinadores de su cliente. Si un cliente no tiene coordinador, la alerta se envía a todos.
+              Reciben las alertas de los viajes de su cliente (junto con el despachador) y son quienes las justifican o atienden. Si un viaje no tiene despachador vinculado ni coordinador, la alerta se envía a todos.
             </p>
           </div>
 

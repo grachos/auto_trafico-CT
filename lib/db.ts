@@ -916,21 +916,36 @@ export function normalizarCodigoVinculacion(codigo: string): string {
   return String(codigo || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
-function hashCodigoVinculacion(codigo: string): string {
+/**
+ * USUARIO: vincula el chat a una cuenta de ToCIE (sesión con acceso al asistente).
+ * DESPACHADOR: el chat SOLO recibe alertas de los viajes de ese despachador; no crea sesión.
+ * Cada tipo usa su propio prefijo en el HMAC, así un código de despachador nunca puede canjearse como usuario.
+ */
+export type TipoVinculo = 'USUARIO' | 'DESPACHADOR';
+export const PREFIJO_DESPACHADOR = 'despachador:';
+
+function hashCodigoVinculacion(codigo: string, tipo: TipoVinculo = 'USUARIO'): string {
   return crypto
     .createHmac('sha256', getMcpHmacSecret())
-    .update('vinculo:' + normalizarCodigoVinculacion(codigo))
+    .update((tipo === 'DESPACHADOR' ? 'vinculo-desp:' : 'vinculo:') + normalizarCodigoVinculacion(codigo))
     .digest('hex');
 }
 
 /** Genera un código XXXX-XXXX de un solo uso (10 min). Invalida códigos previos sin usar del mismo usuario. */
 export async function crearCodigoVinculacion(
   usuario: string,
-  nombre?: string
+  nombre?: string,
+  opciones: { tipo?: TipoVinculo; ttlMinutos?: number } = {}
 ): Promise<{ ok: true; codigo: string; expiraEnSegundos: number } | { ok: false; error: string; detalle?: string }> {
   const p = getMySqlPool();
   if (!p) return { ok: false, error: 'Base de datos no disponible.' };
+  const tipo: TipoVinculo = opciones.tipo || 'USUARIO';
+  const ttl = Math.max(1, Math.min(Math.round(opciones.ttlMinutos || VINCULO_TTL_MINUTOS), 24 * 60));
   const u = usuario.toLowerCase().trim();
+  // Un usuario de ToCIE no puede tener un nombre que se confunda con un despachador (y viceversa)
+  if ((tipo === 'DESPACHADOR') !== u.startsWith(PREFIJO_DESPACHADOR)) {
+    return { ok: false, error: 'Tipo de vinculación no válido.' };
+  }
 
   try {
     await ensureVinculoTable(p);
@@ -953,10 +968,10 @@ export async function crearCodigoVinculacion(
 
     await p.execute(
       `INSERT INTO vinculacion_codigos (codigo_hash, usuario, nombre, expira)
-       VALUES (?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ${VINCULO_TTL_MINUTOS} MINUTE))`,
-      [hashCodigoVinculacion(codigo), u, nombre || u]
+       VALUES (?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ${ttl} MINUTE))`,
+      [hashCodigoVinculacion(codigo, tipo), u, nombre || u]
     );
-    return { ok: true, codigo, expiraEnSegundos: VINCULO_TTL_MINUTOS * 60 };
+    return { ok: true, codigo, expiraEnSegundos: ttl * 60 };
   } catch (err: any) {
     console.error('Error creando código de vinculación:', err.code || '', err.message);
     let detalle = `${err.code || 'ERROR'}: ${err.message}`;
@@ -977,7 +992,8 @@ export async function crearCodigoVinculacion(
 export async function canjearCodigoVinculacion(
   codigo: string,
   canal: 'TELEGRAM' | 'WHATSAPP',
-  identificador: string
+  identificador: string,
+  tipo: TipoVinculo = 'USUARIO'
 ): Promise<{ usuario: string; nombre: string } | null> {
   const p = getMySqlPool();
   const limpio = normalizarCodigoVinculacion(codigo);
@@ -988,7 +1004,7 @@ export async function canjearCodigoVinculacion(
 
   try {
     await ensureVinculoTable(p);
-    const h = hashCodigoVinculacion(limpio);
+    const h = hashCodigoVinculacion(limpio, tipo);
     await p.execute(
       `UPDATE vinculacion_codigos SET usado = 1, canal_usado = ?
        WHERE codigo_hash = ? AND usado = 0 AND expira > CURRENT_TIMESTAMP`,
@@ -1003,6 +1019,8 @@ export async function canjearCodigoVinculacion(
       [h, usadoPor]
     );
     if (!rows?.[0]) return null;
+    const esDespachador = String(rows[0].usuario).startsWith(PREFIJO_DESPACHADOR);
+    if (esDespachador !== (tipo === 'DESPACHADOR')) return null;
     return { usuario: rows[0].usuario, nombre: rows[0].nombre || rows[0].usuario };
   } catch (err: any) {
     console.error('Error canjeando código de vinculación:', err.message);

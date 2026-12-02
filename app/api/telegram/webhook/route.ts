@@ -14,6 +14,7 @@ import {
   esUsuarioAdmin,
   canjearCodigoVinculacion,
 } from '@/lib/db';
+import { despachadorDeCodigo, vincularChatDespachador, despachadoresDeChat, desvincularDespachador } from '@/lib/despachadores';
 import { getVehiclesPaginatedDirect, getVehiclesForReport, buildHtmlReport } from '@/lib/report-generator';
 import { controltClient } from '@/lib/controlt-service';
 import { safeEqual, firmarEnlaceReporte } from '@/lib/auth-guard';
@@ -243,6 +244,20 @@ export async function POST(request: Request) {
     //    "/vincular XXXX-XXXX" o "/start XXXXXXXX" (enlace directo t.me/<bot>?start=...)
     const vincMatch = userText.match(/^\/(?:vincular|start)(?:@\w+)?\s+([A-Za-z0-9-]{6,20})$/i);
     if (vincMatch) {
+      // A1. Código de DESPACHADOR: el chat solo recibirá alertas de sus viajes (no crea sesión ni da acceso).
+      const datosDesp = await canjearCodigoVinculacion(vincMatch[1], 'TELEGRAM', String(chatId), 'DESPACHADOR');
+      const despachador = datosDesp ? despachadorDeCodigo(datosDesp.usuario) : null;
+      if (despachador) {
+        await vincularChatDespachador(despachador, String(chatId), userName);
+        await telegramService.sendMessage(
+          chatId,
+          `✅ *Alertas activadas para ${despachador}* 🚛\n\n` +
+            `Aquí recibirás las alertas de los viajes que despachas en ControlT (citas en riesgo, citas perdidas y anomalías).\n\n` +
+            `Este chat solo recibe notificaciones: no da acceso a ToCIE. Para dejar de recibirlas escribe \`/salir\`.`
+        );
+        return NextResponse.json({ ok: true });
+      }
+
       const datos = await canjearCodigoVinculacion(vincMatch[1], 'TELEGRAM', String(chatId));
       if (!datos) {
         await telegramService.sendMessage(
@@ -311,6 +326,21 @@ export async function POST(request: Request) {
 
     // B. Si el usuario NO está autenticado en Telegram, bloquear y pedir login
     if (!session.autenticado) {
+      // B0. Chat que solo recibe alertas de despachador: no tiene acceso al asistente.
+      const despachadoresChat = await despachadoresDeChat(String(chatId));
+      if (despachadoresChat.length > 0) {
+        if (/^\/(salir|logout|baja)(@\w+)?$/i.test(userText)) {
+          await desvincularDespachador({ chatId: String(chatId) });
+          await telegramService.sendMessage(chatId, `👋 Listo: este chat ya no recibirá alertas de ${despachadoresChat.join(', ')}.`);
+        } else {
+          await telegramService.sendMessage(
+            chatId,
+            `ℹ️ Este chat solo recibe las alertas de los viajes de *${despachadoresChat.join(', ')}*. No tiene acceso al asistente de ToCIE.\n\nPara dejar de recibirlas escribe \`/salir\`.`
+          );
+        }
+        return NextResponse.json({ ok: true });
+      }
+
       const authPrompt =
         `🔒 *Acceso Restringido — Torre de Control ControlT* 🚛\n\n` +
         `Hola *${userName}*. Para usar el asistente en Telegram vincula este chat a tu cuenta:\n\n` +
