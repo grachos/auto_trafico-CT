@@ -213,6 +213,8 @@ export interface ResumenDetenciones {
   verificacionFinalizados: { consultados: number; errores: number; pendientes: number; ejemplos: string[] };
   /** Antigüedad del último reporte GPS de los viajes en tránsito (para calibrar umbrales). */
   edadGps: { hasta5min: number; de5a20min: number; de20a60min: number; de1a24h: number; masDe24h: number };
+  /** Muestra de los valores crudos de GPS que entrega ControlT (para verificar fechas y zona horaria). */
+  muestraGps: { placa: string; viaje: string; latest_gps_report: any; latest_gps_report_Controlt: any; minutos: number | null }[];
   nuevas: { detencionProhibida: number; sinGps: number; recurrentes: number; detenciones: number };
   cerradas: number;
 }
@@ -236,6 +238,7 @@ export async function procesarDetenciones(
     finalizadosEnControlT: 0,
     verificacionFinalizados: { consultados: 0, errores: 0, pendientes: 0, ejemplos: [] },
     edadGps: { hasta5min: 0, de5a20min: 0, de20a60min: 0, de1a24h: 0, masDe24h: 0 },
+    muestraGps: [],
     nuevas: { detencionProhibida: 0, sinGps: 0, recurrentes: 0, detenciones: 0 },
     cerradas: 0,
   };
@@ -245,6 +248,18 @@ export async function procesarDetenciones(
   const cfg = await leerConfig();
 
   const viajes = viajesCrudos.map(leerViaje).filter((v): v is ViajeGps => v !== null);
+  for (const r of viajesCrudos) {
+    if (resumen.muestraGps.length >= 5) break;
+    if (normalizarTexto(r?.state_travel) !== 'EN TRANSITO') continue;
+    const g = ultimoReporte(r);
+    resumen.muestraGps.push({
+      placa: String(r.license_plate || ''),
+      viaje: String(r.trip_number || ''),
+      latest_gps_report: r.latest_gps_report ?? null,
+      latest_gps_report_Controlt: r.latest_gps_report_Controlt ?? null,
+      minutos: g ? Math.round((ahora.getTime() - g.getTime()) / 60000) : null,
+    });
+  }
   const ids = viajes.map((v) => v.idMonitoreo);
 
   // Estado anterior y eventos abiertos de los viajes del ciclo
