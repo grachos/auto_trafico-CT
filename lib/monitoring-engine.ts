@@ -3,6 +3,7 @@ import { obtenerResumenViajesCompleto, obtenerAlarmasPendientesCompleto, mapViaj
 import { procesarIncidentesCita } from '@/lib/incidentes';
 import { notificarViaje } from '@/lib/notificaciones';
 import { sincronizarDespachadores } from '@/lib/despachadores';
+import { procesarDetenciones, type ResumenDetenciones } from '@/lib/detenciones';
 import {
   getMySqlPool,
   getAllConfiguracion,
@@ -52,6 +53,7 @@ export interface CicloMonitoreoResult {
   alarmasOmitidasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
   incidentesCita?: { abiertos: number; nuevos: number; recordatorios: number; cerrados: number };
   despachadores?: { conocidos: number; consultados: number; nuevos: number; pendientes: number };
+  detenciones?: ResumenDetenciones;
 }
 
 /**
@@ -202,6 +204,17 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   }
 
   // =========================================================================
+  // RUTINA D: DETENCIONES Y TRAZABILIDAD (requerimientos 1.3, 2.1 y 2.3)
+  // =========================================================================
+  if (rawTrips.length > 0) {
+    try {
+      resultado.detenciones = await procesarDetenciones(rawTrips, Boolean(resumenViajes?.completo), alertasSeguridadActivas);
+    } catch (err: any) {
+      console.error('[Detenciones] Error procesando:', err.message);
+    }
+  }
+
+  // =========================================================================
   // RUTINA B: MOTOR DE SEGURIDAD Y ANOMALÍAS CRÍTICAS (Siempre activo)
   // =========================================================================
   const anomaliasEncontradas: AnomaliaCritica[] = [];
@@ -266,7 +279,6 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
     const cliente = String(v.company_customer_name || v.customerName || 'General');
     const velocidad = Number(v.speed || 0);
     const ubicacion = String(v.current_address_location || v.currentLocation || 'En ruta');
-    const ultimoEvento = String(v.last_event || v.lastEvent || '').toUpperCase();
 
     if (!placa || placa === 'N/A') continue;
 
@@ -287,22 +299,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       });
     }
 
-    // Caso: Zona Prohibida detectada en el último reporte de viaje
-    if (ultimoEvento.includes('ZONA PROHIBIDA') || ultimoEvento.includes('PUNTO ROJO')) {
-      anomaliasEncontradas.push({
-        idMonitoreo,
-        tipo: 'ZONA_PROHIBIDA',
-        placa,
-        nroViaje,
-        conductor,
-        telefono,
-        cliente,
-        velocidadKmh: velocidad,
-        ubicacion,
-        descripcion: `Reporte en telemetría de viaje: ${ultimoEvento}.`,
-        fechaHora: new Date().toLocaleTimeString(),
-      });
-    }
+    // La permanencia en zona prohibida la controla la Rutina D (detenido > 5 min dentro de la zona).
   }
 
   // B.3. Deduplicación Anti-Spam y Despacho a Telegram

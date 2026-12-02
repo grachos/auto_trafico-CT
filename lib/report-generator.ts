@@ -1,6 +1,7 @@
 import { getMySqlPool } from './db';
 import { SQL_VIAJES_VIGENTES } from './fleet-repository';
 import { escapeHtml } from './auth-guard';
+import { sqlFiltroMovimiento } from './detenciones';
 
 export interface ReportVehicle {
   nro_viaje: string;
@@ -41,11 +42,7 @@ export async function getVehiclesForReport(
         params.push(filtroSemaforo);
       }
 
-      if (filtroVelocidad === 'EN_MOVIMIENTO') {
-        sql += ` AND velocidad_kmh > 0`;
-      } else if (filtroVelocidad === 'DETENIDO') {
-        sql += ` AND (velocidad_kmh = 0 OR velocidad_kmh IS NULL)`;
-      }
+      sql += sqlFiltroMovimiento(filtroVelocidad);
 
       if (minPorcentajeAvance !== undefined && !isNaN(minPorcentajeAvance)) {
         sql += ` AND porcentaje_ruta >= ?`;
@@ -466,11 +463,7 @@ export async function getVehiclesPaginatedDirect(
         params.push(filtroSemaforo);
       }
 
-      if (filtroVelocidad === 'EN_MOVIMIENTO') {
-        whereClause += ` AND velocidad_kmh > 0`;
-      } else if (filtroVelocidad === 'DETENIDO') {
-        whereClause += ` AND (velocidad_kmh = 0 OR velocidad_kmh IS NULL)`;
-      }
+      whereClause += sqlFiltroMovimiento(filtroVelocidad);
 
       if (minPorcentajeAvance !== undefined && !isNaN(minPorcentajeAvance)) {
         whereClause += ` AND porcentaje_ruta >= ?`;

@@ -11,6 +11,7 @@ import { ChatMessage } from '@/types';
 import { getVehiclesPaginatedDirect } from './report-generator';
 import { getConfiguracion, setConfiguracion, getMySqlPool, esUsuarioAdmin, registrarAuditoriaDB } from './db';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
+import { sqlFiltroMovimiento } from './detenciones';
 
 export class TrafficAgent {
   /**
@@ -57,8 +58,8 @@ export class TrafficAgent {
           `🔍 **CONSULTAS OPERATIVAS:**\n` +
           `• \`/menu\` — Menú con botones de acceso rápido.\n` +
           `• \`/criticas\` — Listado de alarmas y anomalías críticas activas.\n` +
-          `• \`/movimiento\` (o \`/andando\`) — Vehículos rodando en este momento (velocidad > 0 km/h).\n` +
-          `• \`/quietos\` (o \`/detenidos\`) — Vehículos parados o estacionados (velocidad = 0 km/h).\n` +
+          `• \`/movimiento\` (o \`/andando\`) — Vehículos en movimiento según su GPS.\n` +
+          `• \`/quietos\` (o \`/detenidos\`) — Vehículos detenidos según su GPS (sin moverse entre reportes).\n` +
           `• \`/eta\` (o \`/resumen\`) — Semáforo consolidado de puntualidad de la flota.\n` +
           `• \`/reporte\` — Genera y descarga la tabla completa en HTML / PDF.\n\n` +
           `⚡ **AUTOMATIZACIÓN & CONTROL (ADMIN):**\n` +
@@ -133,11 +134,7 @@ export class TrafficAgent {
             whereClause += ` AND semaforo_eta = ?`;
             params.push(filtroSemaforo);
           }
-          if (filtroVelocidad === 'EN_MOVIMIENTO') {
-            whereClause += ` AND velocidad_kmh > 0`;
-          } else if (filtroVelocidad === 'DETENIDO') {
-            whereClause += ` AND (velocidad_kmh = 0 OR velocidad_kmh IS NULL)`;
-          }
+          whereClause += sqlFiltroMovimiento(filtroVelocidad);
           if (minAvance !== undefined) {
             whereClause += ` AND porcentaje_ruta >= ?`;
             params.push(minAvance);
@@ -166,8 +163,8 @@ export class TrafficAgent {
       let desc = '';
       if (isMovimiento && isATiempo) desc = 'van rodando/andando y van a tiempo';
       else if (isMovimiento && isTarde) desc = 'van rodando/andando pero van retrasados';
-      else if (isMovimiento) desc = 'van en movimiento (velocidad > 0 km/h)';
-      else if (isDetenido) desc = 'están quietos o detenidos (velocidad = 0 km/h)';
+      else if (isMovimiento) desc = 'van en movimiento según GPS';
+      else if (isDetenido) desc = 'están detenidos según GPS';
       else if (isATiempo) desc = 'están con semáforo A Tiempo';
       else if (isTarde) desc = 'están retrasados o tarde';
       else desc = 'cumplen los criterios indicados';
@@ -230,8 +227,8 @@ export class TrafficAgent {
       const direct = await getVehiclesPaginatedDirect(busquedaFiltro, 1, 5, filtroSemaforo, filtroVelocidad);
 
       const encabezado = isMovimiento
-        ? `🚚 **Vehículos en Movimiento (Velocidad > 0 km/h)${isATiempo ? ' — Semáforo: A Tiempo' : ''}${busquedaFiltro ? ` — Filtro: "${busquedaFiltro.toUpperCase()}"` : ''}:**`
-        : `🛑 **Vehículos Detenidos / Estacionados (Velocidad = 0 km/h)${busquedaFiltro ? ` — Filtro: "${busquedaFiltro.toUpperCase()}"` : ''}:**`;
+        ? `🚚 **Vehículos en Movimiento (según GPS)${isATiempo ? ' — Semáforo: A Tiempo' : ''}${busquedaFiltro ? ` — Filtro: "${busquedaFiltro.toUpperCase()}"` : ''}:**`
+        : `🛑 **Vehículos Detenidos (según GPS)${busquedaFiltro ? ` — Filtro: "${busquedaFiltro.toUpperCase()}"` : ''}:**`;
 
       return {
         id: `msg-${Date.now()}`,

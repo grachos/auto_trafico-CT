@@ -9,6 +9,8 @@ import { TripsView } from '@/components/views/TripsView';
 import { HistoryView, type HistorialItem } from '@/components/views/HistoryView';
 import { AdminView } from '@/components/views/AdminView';
 import { CitasPanel, type IncidenteCita } from '@/components/views/CitasPanel';
+import { DetencionesPanel, type EventoDetencion } from '@/components/views/DetencionesPanel';
+import { RecurrenciaPanel } from '@/components/views/RecurrenciaPanel';
 import { TrafficChat } from '@/components/TrafficChat';
 import { LoginForm } from '@/components/LoginForm';
 import { UserManagementModal } from '@/components/UserManagementModal';
@@ -32,6 +34,7 @@ export default function Home() {
   const [alarmasDisponibles, setAlarmasDisponibles] = useState(true);
   const [historial, setHistorial] = useState<HistorialItem[]>([]);
   const [incidentes, setIncidentes] = useState<IncidenteCita[]>([]);
+  const [detenciones, setDetenciones] = useState<EventoDetencion[]>([]);
   const [piloto, setPiloto] = useState(false);
   const [alertas, setAlertas] = useState(false);
 
@@ -46,11 +49,12 @@ export default function Home() {
   const cargarDatos = useCallback(async () => {
     setCargando(true);
     try {
-      const [rResumen, rAlarmas, rConfig, rIncidentes] = await Promise.all([
+      const [rResumen, rAlarmas, rConfig, rIncidentes, rDetenciones] = await Promise.all([
         fetch('/api/controlt/summary'),
         fetch('/api/controlt/alarms'),
         fetch('/api/admin/config'),
         fetch('/api/incidentes'),
+        fetch('/api/detenciones'),
       ]);
       if (rResumen.status === 401) {
         setUsuario(null);
@@ -61,6 +65,8 @@ export default function Home() {
       const config = await rConfig.json().catch(() => null);
       const dIncidentes = await rIncidentes.json().catch(() => null);
       if (dIncidentes?.success) setIncidentes(dIncidentes.incidentes || []);
+      const dDetenciones = await rDetenciones.json().catch(() => null);
+      if (dDetenciones?.success) setDetenciones(dDetenciones.detenciones || []);
 
       if (resumen.success) {
         setMetricas(resumen.metricas);
@@ -262,6 +268,7 @@ export default function Home() {
               setAviso({ tipo: 'ok', texto: 'Justificación guardada. Se suspenden los recordatorios.' });
               cargarDatos();
             }} />
+            <DetencionesPanel eventos={detenciones} />
             <AlarmInbox
               alarmas={alarmas}
               disponible={alarmasDisponibles}
@@ -274,7 +281,12 @@ export default function Home() {
 
         {vista === 'viajes' && <TripsView key={filtroViajes} viajes={viajes} filtroInicial={filtroViajes} fuente={fuenteViajes} />}
 
-        {vista === 'historial' && <HistoryView historial={historial} />}
+        {vista === 'historial' && (
+          <div className="space-y-5">
+            <RecurrenciaPanel />
+            <HistoryView historial={historial} />
+          </div>
+        )}
 
         {vista === 'admin' && esAdmin && (
           <AdminView
