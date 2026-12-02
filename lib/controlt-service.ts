@@ -285,7 +285,6 @@ export class ControlTApiClient {
       'time-zone': '-05:00',
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/plain, */*',
-      'Cache-Control': 'no-cache',
     };
   }
 
@@ -454,7 +453,14 @@ export class ControlTApiClient {
         });
       }
 
-      const json = await res.json().catch(() => null);
+      // ControlT no siempre responde JSON al guardar la novedad: se conserva el cuerpo para diagnóstico
+      const texto = await res.text().catch(() => '');
+      let json: any = null;
+      try {
+        json = texto ? JSON.parse(texto) : null;
+      } catch {
+        json = null;
+      }
       if (!res.ok) {
         // Normalizar errores HTTP para que todos los canales los traten como fallo
         await finalizarAtencionAlarma(alarmKey, claimId, false);
@@ -463,11 +469,16 @@ export class ControlTApiClient {
           status: 'error',
           httpStatus: res.status,
           error: json?.message || json?.error || `ControlT respondió HTTP ${res.status}`,
-          raw: json,
+          raw: json ?? texto.slice(0, 300),
         };
       }
-      await finalizarAtencionAlarma(alarmKey, claimId, isAttendSuccess(json));
-      return json;
+      // Respuesta 2xx sin JSON reconocible: no se da por hecha; quien llama la verifica contra la cola de alarmas
+      const respuesta =
+        json && typeof json === 'object'
+          ? { ...json, httpStatus: res.status }
+          : { sinConfirmacion: true, httpStatus: res.status, cuerpo: texto.slice(0, 300) };
+      await finalizarAtencionAlarma(alarmKey, claimId, isAttendSuccess(respuesta));
+      return respuesta;
     } catch (err: any) {
       console.error('[ControlT] Error en attendAlarm:', err.message);
       await finalizarAtencionAlarma(alarmKey, claimId, false);
@@ -700,6 +711,7 @@ export const controltClient = new ControlTApiClient();
  */
 export function isAttendSuccess(resp: any): boolean {
   if (!resp) return false;
+  if (resp.sinConfirmacion) return false;
   if (resp.success === false || resp.isSuccess === false) return false;
   const status = String(resp.status ?? '').toLowerCase();
   if (status === 'error' || status === 'fail' || status === 'failed') return false;

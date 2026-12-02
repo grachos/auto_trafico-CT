@@ -72,7 +72,7 @@ export function AdminView({
           <div className="divide-y divide-[#E8EFE9]">
             <Interruptor
               etiqueta="Piloto de seguimiento"
-              descripcion="Cada 5 minutos el servidor atiende las llamadas de seguimiento con semáforo verde, viaje en tránsito, sin falla mecánica y vehículo en movimiento según GPS. Registra la novedad «En ruta» con el comentario «Cargado en ruta sin novedad at.». Las demás quedan para el auxiliar."
+              descripcion="Cada 5 minutos el servidor atiende las llamadas de seguimiento con semáforo verde, viaje en tránsito, sin falla mecánica y vehículo en movimiento según GPS. Registra la novedad «En ruta sin novedad alguna» con el comentario «Cargado en ruta sin novedad at.». Las demás quedan para el auxiliar."
               activo={piloto}
               ocupado={ocupado}
               onCambiar={() => cambiar(onCambiarPiloto)}
