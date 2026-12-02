@@ -136,11 +136,11 @@ export async function POST(request: Request) {
       } else if (data === 'cmd_movimiento') {
         const direct = await getVehiclesPaginatedDirect('', 1, 5, 'TODOS', 'EN_MOVIMIENTO');
         const keyboard = buildPaginationKeyboard(direct.actionTaken);
-        await telegramService.sendMessage(chatId, `🚚 *Vehículos en Movimiento (Velocidad > 0 km/h):*\n\n${direct.text}`, keyboard);
+        await telegramService.sendMessage(chatId, `🚚 *Vehículos en movimiento (según GPS):*\n\n${direct.text}`, keyboard);
       } else if (data === 'cmd_quietos') {
         const direct = await getVehiclesPaginatedDirect('', 1, 5, 'TODOS', 'DETENIDO');
         const keyboard = buildPaginationKeyboard(direct.actionTaken);
-        await telegramService.sendMessage(chatId, `🛑 *Vehículos Detenidos / Estacionados (Velocidad = 0 km/h):*\n\n${direct.text}`, keyboard);
+        await telegramService.sendMessage(chatId, `🛑 *Vehículos detenidos (según GPS):*\n\n${direct.text}`, keyboard);
       } else if (data.startsWith('cmd_mas:')) {
         const parts = data.split(':');
         let pagina = 2;
@@ -437,8 +437,8 @@ export async function POST(request: Request) {
 
       const keyboard = [
         [
-          { text: '🚚 En Movimiento (>0 km/h)', callback_data: 'cmd_movimiento' },
-          { text: '🛑 Detenidos (=0 km/h)', callback_data: 'cmd_quietos' },
+          { text: '🚚 En Movimiento', callback_data: 'cmd_movimiento' },
+          { text: '🛑 Detenidos', callback_data: 'cmd_quietos' },
         ],
         [
           { text: '📊 Semáforo ETA', callback_data: 'cmd_reporte_eta' },
@@ -470,8 +470,8 @@ export async function POST(request: Request) {
         `• \`/menu\` — Menú con botones de acceso rápido.\n` +
         `• \`/atender\` — Atiende las llamadas de seguimiento de viajes a tiempo (abierto a todos los operadores).\n` +
         `• \`/criticas\` — Listado de alarmas de seguridad activas.\n` +
-        `• \`/movimiento\` (o \`/andando\`) — Vehículos rodando en este momento (velocidad > 0 km/h).\n` +
-        `• \`/quietos\` (o \`/detenidos\`) — Vehículos parados o estacionados (velocidad = 0 km/h).\n` +
+        `• \`/movimiento\` (o \`/andando\`) — Vehículos en movimiento según su GPS.\n` +
+        `• \`/quietos\` (o \`/detenidos\`) — Vehículos detenidos según su GPS (sin moverse entre reportes).\n` +
         `• \`/eta\` (o \`/resumen\`) — Semáforo de puntualidad de la flota.\n` +
         `• \`/citas\` — Viajes que perdieron o están por perder la cita de descargue.\n` +
         `• \`/justificar <viaje> <motivo>\` — Registra la justificación de una cita perdida.\n` +
@@ -519,7 +519,7 @@ export async function POST(request: Request) {
     ) {
       const direct = await getVehiclesPaginatedDirect('', 1, 5, 'TODOS', 'EN_MOVIMIENTO');
       const keyboard = buildPaginationKeyboard(direct.actionTaken);
-      await telegramService.sendMessage(chatId, `🚚 *Vehículos en Movimiento (Velocidad > 0 km/h):*\n\n${direct.text}`, keyboard);
+      await telegramService.sendMessage(chatId, `🚚 *Vehículos en movimiento (según GPS):*\n\n${direct.text}`, keyboard);
       return NextResponse.json({ ok: true });
     }
 
@@ -531,7 +531,7 @@ export async function POST(request: Request) {
     ) {
       const direct = await getVehiclesPaginatedDirect('', 1, 5, 'TODOS', 'DETENIDO');
       const keyboard = buildPaginationKeyboard(direct.actionTaken);
-      await telegramService.sendMessage(chatId, `🛑 *Vehículos Detenidos / Estacionados (Velocidad = 0 km/h):*\n\n${direct.text}`, keyboard);
+      await telegramService.sendMessage(chatId, `🛑 *Vehículos detenidos (según GPS):*\n\n${direct.text}`, keyboard);
       return NextResponse.json({ ok: true });
     }
 
@@ -696,7 +696,7 @@ export async function POST(request: Request) {
         await setConfiguracion('alertas_telegram', '1', session.usuario);
         await telegramService.sendMessage(
           chatId,
-          `🚨 *Alertas Críticas de Seguridad ACTIVADAS*\n\nToCIE te notificará de inmediato ante:\n• Camiones fuera de ruta o desvíos\n• Ingreso a zonas prohibidas\n• Excesos de velocidad (> 80 km/h)`
+          `🚨 *Alertas Críticas de Seguridad ACTIVADAS*\n\nToCIE te notificará de inmediato ante:\n• Camiones fuera de ruta o desvíos\n• Detenciones de más de 5 min en zonas prohibidas\n• Vehículos sin reportar GPS\n• Excesos de velocidad (> 80 km/h)`
         );
         return NextResponse.json({ ok: true });
       }

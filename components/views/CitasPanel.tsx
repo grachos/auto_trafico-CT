@@ -177,7 +177,7 @@ export function CitasPanel({ incidentes, onJustificado }: { incidentes: Incident
         </h2>
         <p className="text-[13px] text-[#5F7663]">
           {perdidas.length} {perdidas.length === 1 ? 'perdió' : 'perdieron'} la cita ({sinJustificar} sin justificar) y {riesgos.length}{' '}
-          {riesgos.length === 1 ? 'está' : 'están'} en riesgo. El coordinador recibe un recordatorio cada hora hasta que se justifique.
+          {riesgos.length === 1 ? 'está' : 'están'} en riesgo. El despachador del viaje recibe un recordatorio cada hora hasta que se justifique.
         </p>
       </div>
       <ul className="divide-y divide-[#E8EFE9]">{[...perdidas, ...riesgos].map(fila)}</ul>
