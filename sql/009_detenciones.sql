@@ -39,3 +39,10 @@ CREATE TABLE IF NOT EXISTS eventos_detencion (
   INDEX idx_ed_viaje (id_monitoreo, tipo),
   INDEX idx_ed_placa (placa, tipo, inicio)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Viajes que el resumen muestra «en tránsito» pero ControlT ya tiene finalizados (reports-api AllFinished)
+CREATE TABLE IF NOT EXISTS viajes_finalizados (
+  nro_viaje VARCHAR(20) NOT NULL PRIMARY KEY,
+  finalizado TINYINT(1) NOT NULL DEFAULT 0,
+  consultado TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

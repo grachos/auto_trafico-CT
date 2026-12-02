@@ -19,6 +19,7 @@
 import type { Pool } from 'mysql2/promise';
 import { getMySqlPool, getConfiguracion } from './db';
 import { normalizarTexto, parseFechaControlT, formatoDuracion } from './fleet-repository';
+import { controltClient } from './controlt-service';
 import { destinoDeViaje, enviarADestino, type DestinoAlerta } from './notificaciones';
 
 const CONFIG = {
@@ -75,6 +76,11 @@ async function asegurarTablas(p: Pool): Promise<void> {
        INDEX idx_ed_estado (estado, tipo),
        INDEX idx_ed_viaje (id_monitoreo, tipo),
        INDEX idx_ed_placa (placa, tipo, inicio)
+     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS viajes_finalizados (
+       nro_viaje VARCHAR(20) NOT NULL PRIMARY KEY,
+       finalizado TINYINT(1) NOT NULL DEFAULT 0,
+       consultado TIMESTAMP DEFAULT CURRENT_TIMESTAMP
      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
   for (const sql of ddl) {
@@ -173,11 +179,24 @@ function leerViaje(r: any): ViajeGps | null {
     ubicacion: recortar(r.current_address_location, 255),
     lat,
     lon,
-    gpsEn: parseFechaControlT(r.latest_gps_report) || parseFechaControlT(r.latest_gps_report_Controlt),
+    gpsEn: ultimoReporte(r),
     enTransito: normalizarTexto(r.state_travel) === 'EN TRANSITO',
     pernocte: novedad.includes('PERNOCT'),
     zona: zonaProhibida(r.last_event),
   };
+}
+
+/**
+ * Hora del último reporte: la más reciente entre la hora del equipo GPS (latest_gps_report) y la hora en que
+ * ControlT lo recibió (latest_gps_report_Controlt). Algunos proveedores envían la hora del equipo atrasada.
+ */
+function ultimoReporte(r: any): Date | null {
+  const limite = Date.now() + 10 * 60000; // descarta fechas en el futuro
+  const fechas = [parseFechaControlT(r.latest_gps_report), parseFechaControlT(r.latest_gps_report_Controlt)].filter(
+    (d): d is Date => d !== null && d.getTime() <= limite
+  );
+  if (!fechas.length) return null;
+  return new Date(Math.max(...fechas.map((d) => d.getTime())));
 }
 
 const coordenadaValida = (v: ViajeGps) =>
@@ -188,6 +207,12 @@ export interface ResumenDetenciones {
   enMovimiento: number;
   detenidos: number;
   sinGps: number;
+  /** Viajes que el resumen muestra en tránsito pero ControlT ya tiene finalizados (no se alertan). */
+  finalizadosEnControlT: number;
+  /** Consulta de viajes finalizados en ControlT: consultas hechas, con error y pendientes para el siguiente ciclo. */
+  verificacionFinalizados: { consultados: number; errores: number; pendientes: number; ejemplos: string[] };
+  /** Antigüedad del último reporte GPS de los viajes en tránsito (para calibrar umbrales). */
+  edadGps: { hasta5min: number; de5a20min: number; de20a60min: number; de1a24h: number; masDe24h: number };
   nuevas: { detencionProhibida: number; sinGps: number; recurrentes: number; detenciones: number };
   cerradas: number;
 }
@@ -208,6 +233,9 @@ export async function procesarDetenciones(
     enMovimiento: 0,
     detenidos: 0,
     sinGps: 0,
+    finalizadosEnControlT: 0,
+    verificacionFinalizados: { consultados: 0, errores: 0, pendientes: 0, ejemplos: [] },
+    edadGps: { hasta5min: 0, de5a20min: 0, de20a60min: 0, de1a24h: 0, masDe24h: 0 },
     nuevas: { detencionProhibida: 0, sinGps: 0, recurrentes: 0, detenciones: 0 },
     cerradas: 0,
   };
@@ -271,6 +299,20 @@ export async function procesarDetenciones(
   const contacto = (v: ViajeGps) => (v.conductor ? ` Conductor: ${limpio(v.conductor)}${v.telefono ? ` (${limpio(v.telefono)})` : ''}.` : '');
   const cabecera = (v: ViajeGps) => `• \`${limpio(v.placa)}\` viaje \`${limpio(v.nroViaje)}\`${v.cliente ? ` (${limpio(v.cliente)})` : ''}`;
 
+  // Viajes en tránsito sin reporte reciente: se confirma en ControlT si en realidad ya están finalizados
+  const ahoraMs = ahora.getTime();
+  const sospechosos = viajes
+    .filter((v) => v.enTransito && v.nroViaje && v.gpsEn && (ahoraMs - v.gpsEn.getTime()) / 60000 > cfg.sinGpsMin)
+    .map((v) => ({ nro: v.nroViaje, idMonitoreo: v.idMonitoreo }));
+  const finalizados = await consultarFinalizados(p, sospechosos);
+  resumen.verificacionFinalizados = {
+    consultados: finalizados.consultados,
+    errores: finalizados.errores,
+    pendientes: finalizados.pendientes.size,
+    // Viajes que el resumen trae «en tránsito» pero ControlT ya finalizó (para revisar el caso en ControlT)
+    ejemplos: Array.from(finalizados.finalizados).slice(0, 10),
+  };
+
   for (const v of viajes) {
     const eventos = abiertos.get(v.idMonitoreo) || [];
     const abierto = (tipo: TipoDetencion) => eventos.find((e) => e.tipo === tipo);
@@ -286,9 +328,23 @@ export async function procesarDetenciones(
     // ---------------- 2.1 Sin trazabilidad ----------------
     const minutosSinGps = (ahora.getTime() - v.gpsEn.getTime()) / 60000;
     const sinGpsAbierto = abierto('SIN_GPS');
+    const e = resumen.edadGps;
+    if (minutosSinGps <= 5) e.hasta5min++;
+    else if (minutosSinGps <= 20) e.de5a20min++;
+    else if (minutosSinGps <= 60) e.de20a60min++;
+    else if (minutosSinGps <= 1440) e.de1a24h++;
+    else e.masDe24h++;
+
+    // El resumen puede seguir mostrando «en tránsito» viajes que ControlT ya finalizó
+    if (finalizados.finalizados.has(v.nroViaje)) {
+      resumen.finalizadosEnControlT++;
+      for (const ev of eventos) await cerrar(ev, null, 'Viaje finalizado en ControlT');
+      continue;
+    }
     if (minutosSinGps > cfg.sinGpsMin && !v.pernocte) {
       resumen.sinGps++;
-      if (!sinGpsAbierto) {
+      // Sin confirmar todavía si está finalizado (límite de consultas por ciclo): se avisa en el siguiente ciclo
+      if (!sinGpsAbierto && !finalizados.pendientes.has(v.nroViaje)) {
         const id = await abrir('SIN_GPS', v, { lat: v.lat, lon: v.lon, inicio: v.gpsEn, detalle: `Último reporte ${horaLocal(v.gpsEn, ahora)}` });
         resumen.nuevas.sinGps++;
         const g = await grupo(v);
@@ -438,6 +494,98 @@ export async function procesarDetenciones(
     }
   }
   return resumen;
+}
+
+const MAX_CONSULTAS_FINALIZADOS = 30;
+const REVISAR_NO_FINALIZADO_MIN = 60;
+
+/** Lista de registros de una respuesta de ControlT (los endpoints usan formas distintas). */
+function registros(data: any): any[] {
+  const candidatos = [data, data?.result, data?.data, data?.records, data?.items, data?.data?.records, data?.result?.records, data?.result?.data];
+  for (const c of candidatos) if (Array.isArray(c)) return c;
+  return [];
+}
+
+/** true si algún campo del registro corresponde al número de viaje. */
+function registroEsViaje(r: any, nro: string): boolean {
+  if (!r || typeof r !== 'object') return false;
+  return Object.values(r).some((val) => typeof val === 'string' || typeof val === 'number' ? String(val).split(/[,\s]+/).includes(nro) : false);
+}
+
+/** true si la bitácora del viaje tiene la novedad «Viaje Finalizado» o un estado finalizado. */
+function bitacoraFinalizada(data: any): boolean {
+  return registros(data).some(
+    (r) => normalizarTexto(r?.type_novelty) === 'VIAJE FINALIZADO' || /FINALIZ/.test(normalizarTexto(r?.travel_status))
+  );
+}
+
+/**
+ * ¿Cuáles de estos viajes ya están finalizados en ControlT? Dos fuentes:
+ *  1. reports-api Tracking/AllFinished (buscando por número de viaje).
+ *  2. La bitácora del viaje: novedad «Viaje Finalizado» (p. ej. registrada a mano por el auxiliar).
+ * Guarda el resultado: un viaje finalizado no se vuelve a consultar; uno que no lo está se revisa cada hora.
+ */
+async function consultarFinalizados(
+  p: Pool,
+  viajesSospechosos: { nro: string; idMonitoreo: string }[]
+): Promise<{ finalizados: Set<string>; pendientes: Set<string>; consultados: number; errores: number }> {
+  const salida = { finalizados: new Set<string>(), pendientes: new Set<string>(), consultados: 0, errores: 0 };
+  const idPorNro = new Map(viajesSospechosos.filter((v) => v.nro).map((v) => [v.nro, v.idMonitoreo]));
+  const unicos = Array.from(idPorNro.keys());
+  if (!unicos.length) return salida;
+
+  const guardados = new Map<string, { finalizado: boolean; revisar: boolean }>();
+  for (let i = 0; i < unicos.length; i += 300) {
+    const lote = unicos.slice(i, i + 300);
+    const [rows]: any = await p.query(
+      `SELECT nro_viaje, finalizado, (consultado < (CURRENT_TIMESTAMP - INTERVAL ${REVISAR_NO_FINALIZADO_MIN} MINUTE)) AS revisar
+       FROM viajes_finalizados WHERE nro_viaje IN (${lote.map(() => '?').join(',')})`,
+      lote
+    );
+    for (const r of rows || []) guardados.set(String(r.nro_viaje), { finalizado: Number(r.finalizado) === 1, revisar: Number(r.revisar) === 1 });
+  }
+
+  const porConsultar: string[] = [];
+  for (const nro of unicos) {
+    const g = guardados.get(nro);
+    if (g?.finalizado) salida.finalizados.add(nro);
+    else if (!g || g.revisar) porConsultar.push(nro);
+  }
+  const lote = porConsultar.slice(0, MAX_CONSULTAS_FINALIZADOS);
+  // Los que no alcanzan a consultarse y nunca se han consultado esperan al siguiente ciclo
+  for (const nro of porConsultar.slice(MAX_CONSULTAS_FINALIZADOS)) if (!guardados.has(nro)) salida.pendientes.add(nro);
+
+  for (let i = 0; i < lote.length; i += 5) {
+    await Promise.all(
+      lote.slice(i, i + 5).map(async (nro) => {
+        const data: any = await controltClient.getFinishedTrips(nro).catch(() => null);
+        const okLista = data !== null && !data?.__httpStatus;
+        let finalizado = okLista && registros(data).some((r) => registroEsViaje(r, nro));
+        let okBitacora = false;
+        if (!finalizado) {
+          const id = idPorNro.get(nro);
+          const bit: any = id ? await controltClient.getTripBinnacle(id, 50, 1).catch(() => null) : null;
+          okBitacora = bit !== null && bit !== undefined && !bit?.__httpStatus;
+          if (okBitacora && bitacoraFinalizada(bit)) finalizado = true;
+        }
+        if (!okLista && !okBitacora && !finalizado) {
+          salida.errores++;
+          return; // sin respuesta de ninguna fuente: se trata como no finalizado (se alerta) y se reintenta
+        }
+        salida.consultados++;
+        if (finalizado) salida.finalizados.add(nro);
+        await p.execute(
+          `INSERT INTO viajes_finalizados (nro_viaje, finalizado, consultado) VALUES (?, ?, CURRENT_TIMESTAMP)
+           ON DUPLICATE KEY UPDATE finalizado = VALUES(finalizado), consultado = CURRENT_TIMESTAMP`,
+          [nro, finalizado ? 1 : 0]
+        );
+      })
+    );
+  }
+  try {
+    await p.execute(`DELETE FROM viajes_finalizados WHERE consultado < (CURRENT_TIMESTAMP - INTERVAL 60 DAY)`);
+  } catch {}
+  return salida;
 }
 
 function toDate(v: any): Date | null {

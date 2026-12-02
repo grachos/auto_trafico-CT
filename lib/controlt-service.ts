@@ -589,6 +589,37 @@ export class ControlTApiClient {
     }
   }
 
+  /**
+   * Viajes FINALIZADOS en ControlT (reports-api): GET /Tracking/AllFinished/ByIdCompany/{idCompany}/{page}/{size}?search={viaje}
+   * Se usa para no alertar viajes que el resumen aún muestra «en tránsito» pero ya se cerraron.
+   */
+  public async getFinishedTrips(search: string, size: number = 10, page: number = 1) {
+    const conZona = (h: Record<string, string> | null) => (h ? { ...h, 'Time-Zone': '-05:00' } : null);
+    let headers = conZona(await this.getHeaders());
+    if (!headers) return null;
+    const base = (process.env.CONTROLT_REPORTS_API_URL || 'https://reports-api.controlt.io').replace(/\/+$/, '');
+    const companyId = encodeURIComponent(String(process.env.CONTROLT_COMPANY_ID || tokenCache.idCompany || '616346'));
+    const url = `${base}/Tracking/AllFinished/ByIdCompany/${companyId}/${page}/${size}?search=${encodeURIComponent(search.trim())}`;
+    try {
+      let res = await fetch(url, { method: 'GET', headers });
+      if (res.status === 401) {
+        tokenCache.token = null;
+        tokenCache.expiresAt = null;
+        headers = conZona(await this.getHeaders());
+        if (!headers) return null;
+        res = await fetch(url, { method: 'GET', headers });
+      }
+      if (!res.ok) {
+        console.warn(`[ControlT] AllFinished status: ${res.status}`);
+        return { __httpStatus: res.status };
+      }
+      return await res.json();
+    } catch (err: any) {
+      console.error('[ControlT] Error en getFinishedTrips:', err.message);
+      return null;
+    }
+  }
+
   public async getTripBinnacle(idMonitoringOrder: string | number, size: number = 50, page: number = 1, username?: string) {
     let headers = await this.getHeaders(username);
     if (!headers) return null;
