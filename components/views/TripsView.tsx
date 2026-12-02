@@ -42,7 +42,8 @@ export function TripsView({
         Destino: v.destino,
         Semáforo: SEMAFORO[v.semaforoETA]?.etiqueta || v.semaforoETA,
         'Avance %': v.porcentajeRuta,
-        'Velocidad km/h': v.velocidadKmh,
+        Novedad: v.novedadActual || '',
+        'Estado del viaje': v.estadoViaje,
         Ubicación: v.ubicacion,
         'Último evento': v.ultimoEvento,
       }))
@@ -109,7 +110,7 @@ export function TripsView({
                 <th scope="col" className="px-3 py-2.5 font-medium">Ruta</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Semáforo</th>
                 <th scope="col" className="px-3 py-2.5 text-right font-medium">Avance</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-medium">Velocidad</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Novedad</th>
                 <th scope="col" className="px-5 py-2.5 font-medium">Ubicación</th>
               </tr>
             </thead>
@@ -131,7 +132,7 @@ export function TripsView({
                     <SemaforoChip estado={v.semaforoETA} />
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{Math.round(v.porcentajeRuta)}%</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{v.velocidadKmh} km/h</td>
+                  <td className="px-3 py-2.5 text-[#4F5A51]">{v.novedadActual || ''}</td>
                   <td className="max-w-[260px] truncate px-5 py-2.5 text-[#4F5A51]" title={v.ubicacion}>
                     {v.ubicacion}
                   </td>

@@ -392,7 +392,8 @@ export class ControlTApiClient {
     const alarmId = params.idMonitoringOrdersAlarm || params.idAlarm;
     const numberTrip = params.numberTrip || params.tripNumber || '';
     const licensePlate = params.licensePlate || params.vehiclePlate || '';
-    const noveltySelected = params.noveltySelected || params.idNoveltyType || 1;
+    // 42 = «En ruta sin novedad alguna» en el catálogo de novedades de ControlT de la empresa
+    const noveltySelected = params.noveltySelected || params.idNoveltyType || 42;
     const comment = params.comment || params.description || 'En ruta sin novedad alguna';
 
     const payload = {
@@ -400,7 +401,7 @@ export class ControlTApiClient {
       numberTrip,
       licensePlate,
       noveltySelected,
-      codeNoveltySelected: params.codeNoveltySelected || 'EN_RUTA',
+      codeNoveltySelected: params.codeNoveltySelected || '60',
       comment,
       address: params.address || 'En ruta',
       username: operationalUser,

@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import type { Alarma, PrioridadAlarma } from '@/types';
 import { Plate } from '@/components/ui/Plate';
 import { SemaforoChip } from '@/components/ui/Semaforo';
-import { Phone, MapPin, Gauge, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Phone, MapPin, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 const ORDEN_PRIORIDAD: PrioridadAlarma[] = ['CRITICA', 'ALTA', 'MEDIA', 'BAJA'];
 const PRIORIDAD: Record<PrioridadAlarma, { etiqueta: string; color: string }> = {
@@ -14,9 +14,12 @@ const PRIORIDAD: Record<PrioridadAlarma, { etiqueta: string; color: string }> = 
   BAJA: { etiqueta: 'Baja', color: '#8A968C' },
 };
 
-/** Una alarma se puede cerrar desde aquí solo si es llamada de seguimiento de un viaje a tiempo. */
+/**
+ * Requerimiento 1.1: se puede atender «en ruta» desde aquí solo si cumple las condiciones
+ * (seguimiento, verde, en tránsito, sin falla mecánica). El movimiento se verifica con GPS al atender.
+ */
 export function esAtendibleDesdeConsola(a: Alarma): boolean {
-  return a.semaforoETA === 'A_TIEMPO' && /SEGUIMIENTO/i.test(a.evento);
+  return (a.motivosNoAutomatica || ['Sin evaluar']).length === 0;
 }
 
 interface Props {
@@ -54,10 +57,10 @@ export function AlarmInbox({ alarmas, disponible, procesando, onAtender, onAtend
           onClick={onAtenderLote}
           disabled={!disponible || atendibles === 0 || procesando !== null}
           className="inline-flex items-center gap-2 rounded-md bg-[#263028] px-3.5 py-2 text-[14px] font-medium text-white hover:bg-[#39473C] disabled:cursor-not-allowed disabled:opacity-50"
-          title="Cierra con la novedad «En ruta» las llamadas de seguimiento de vehículos a tiempo"
+          title="Registra «En ruta sin novedad alguna» en las llamadas de seguimiento que cumplen las condiciones; antes verifica con GPS que el vehículo no esté detenido"
         >
           <CheckCircle2 className="h-4 w-4" aria-hidden />
-          {procesando === 'LOTE' ? 'Atendiendo…' : `Atender seguimientos a tiempo (${atendibles})`}
+          {procesando === 'LOTE' ? 'Atendiendo…' : `Atender seguimientos que cumplen (${atendibles})`}
         </button>
       </div>
 
@@ -106,9 +109,6 @@ export function AlarmInbox({ alarmas, disponible, procesando, onAtender, onAtend
                         <Phone className="h-3.5 w-3.5" aria-hidden /> {a.telefono}
                       </a>
                     )}
-                    <span className="inline-flex items-center gap-1">
-                      <Gauge className="h-3.5 w-3.5" aria-hidden /> {a.velocidadKmh} km/h
-                    </span>
                     <SemaforoChip estado={a.semaforoETA} />
                   </p>
                   <p className="mt-0.5 flex items-start gap-1 truncate text-[13px] text-[#5F7663]">
@@ -130,10 +130,12 @@ export function AlarmInbox({ alarmas, disponible, procesando, onAtender, onAtend
                   ) : (
                     <span
                       className={`inline-flex items-center gap-1.5 text-[13px] ${a.prioridad === 'CRITICA' ? 'font-medium text-[#8A1A12]' : 'text-[#5F7663]'}`}
-                      title="No cumple las condiciones de atención automática: la revisa el auxiliar de tráfico"
                     >
                       <AlertTriangle className="h-4 w-4" aria-hidden /> Revisión del auxiliar
                     </span>
+                  )}
+                  {!atendible && a.motivosNoAutomatica && a.motivosNoAutomatica.length > 0 && (
+                    <span className="mt-0.5 block text-[12px] text-[#5F7663]">{a.motivosNoAutomatica.join('; ')}</span>
                   )}
                 </div>
               </li>

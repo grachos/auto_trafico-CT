@@ -270,6 +270,7 @@ export class TrafficAgent {
         let detalle = `🔍 Revisé la cola de ControlT y **no hay alarmas pendientes** de viajes "A tiempo" por atender en este momento.`;
         if (lote.fallidas.length) detalle = `⚠️ Intenté atender ${lote.fallidas.length} alarmas pero **ControlT no confirmó ninguna**. Revisa la plataforma o intenta de nuevo.`;
         else if (lote.duplicadas.length) detalle = `ℹ️ Las ${lote.duplicadas.length} alarmas candidatas ya están siendo atendidas por otro canal (piloto automático u otro operador).`;
+        else if (lote.omitidas.length) detalle = `ℹ️ ${lote.omitidas.length} llamadas de seguimiento cumplían las condiciones, pero el GPS indica que el vehículo está detenido o sin reporte reciente; quedan para el auxiliar de tráfico.`;
         return { id: `msg-${Date.now()}`, sender: 'agent', text: detalle, timestamp: new Date().toLocaleTimeString() };
       }
 
@@ -277,11 +278,12 @@ export class TrafficAgent {
       let extra = '';
       if (lote.fallidas.length) extra += `\n\n⚠️ ${lote.fallidas.length} alarmas fueron rechazadas por ControlT.`;
       if (lote.duplicadas.length) extra += `\n\nℹ️ ${lote.duplicadas.length} ya estaban siendo atendidas por otro canal.`;
+      if (lote.omitidas.length) extra += `\n\nℹ️ ${lote.omitidas.length} quedaron para el auxiliar porque el GPS indica vehículo detenido o sin reporte reciente.`;
 
       return {
         id: `msg-${Date.now()}`,
         sender: 'agent',
-        text: `✅ **Operación completada.**\n\nHe atendido **${atendidas.length} alarmas** de "Llamada de seguimiento" correspondientes a vehículos con Semáforo ETA **A Tiempo**:\n\n• ${placas}\n\nSe asignó la novedad *"En ruta sin novedad alguna"* en ControlT (Registrado a nombre de: \`${usuario || 'Operador'}\`).${extra}`,
+        text: `✅ **Operación completada.**\n\nHe atendido **${atendidas.length} alarmas** de "Llamada de seguimiento" correspondientes a vehículos con Semáforo ETA **A Tiempo**:\n\n• ${placas}\n\nSe registró la novedad *"En ruta sin novedad alguna"* con el comentario *"Cargado en ruta sin novedad at."* en ControlT (Registrado a nombre de: \`${usuario || 'Operador'}\`).${extra}`,
         timestamp: new Date().toLocaleTimeString(),
         actionTaken: {
           type: 'ATTEND_BATCH',

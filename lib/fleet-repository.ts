@@ -19,7 +19,17 @@ import type { Alarma, PrioridadAlarma, ResumenMetricas, SemaforoETA, Viaje } fro
 export const VIAJES_FRESCURA_MINUTOS = 30;
 /** Condición SQL para viajes vigentes (actualizados por el cron recientemente). */
 export const SQL_VIAJES_VIGENTES = `actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL ${VIAJES_FRESCURA_MINUTOS} MINUTE)`;
+/**
+ * Novedad que se registra al atender "en ruta". En el catálogo de ControlT de la empresa
+ * corresponde a «En ruta sin novedad alguna» (idNovelty 42, código 60).
+ */
 export const NOVEDAD_EN_RUTA = 'En ruta sin novedad alguna';
+export const NOVEDAD_EN_RUTA_ID = 42;
+export const NOVEDAD_EN_RUTA_CODIGO = '60';
+/** Comentario estándar de la atención automática (requerimiento 1.1). */
+export const COMENTARIO_EN_RUTA = 'Cargado en ruta sin novedad at.';
+/** Un reporte GPS más antiguo que esto no sirve para afirmar que el vehículo está en movimiento. */
+export const GPS_VIGENCIA_MINUTOS = 15;
 
 export type CanalOrigen = 'WEB_APP' | 'TELEGRAM' | 'MCP_AGENT' | 'PILOTO_AUTOMATICO';
 export type FuenteDatos = 'CONTROLT' | 'MYSQL' | 'SIN_DATOS';
@@ -40,6 +50,24 @@ export interface HistorialItem {
 // ---------------------------------------------------------------------------
 // Mapeos ControlT → modelo interno
 // ---------------------------------------------------------------------------
+
+/** Mayúsculas, sin tildes y con espacios simples (ControlT escribe «En Transíto»). */
+export function normalizarTexto(v: any): string {
+  return String(v ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Fechas de ControlT con forma "MM/DD/YYYYTHH:mm:ss" (UTC). Devuelve null si no se puede leer. */
+export function parseFechaControlT(v: any): Date | null {
+  const m = String(v ?? '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})T(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[3]), Number(m[1]) - 1, Number(m[2]), Number(m[4]), Number(m[5]), Number(m[6] || 0)));
+  return isNaN(d.getTime()) ? null : d;
+}
 
 export function semaforoDesdeControlT(r: any): SemaforoETA {
   const snp = String(r?.state_next_point ?? r?.stateNextPoint ?? '');
@@ -78,6 +106,13 @@ export function mapViajeControlT(r: any): Viaje {
     ultimoEvento: String(r.last_event || r.lastEvent || 'Tránsito'),
     novedadResumen: String(r.novelty || 'Sin novedad'),
     estadoViaje: (r.state_travel || 'En Transíto') as Viaje['estadoViaje'],
+    idMonitoreo: r.id_monitoring_order !== undefined && r.id_monitoring_order !== null ? String(r.id_monitoring_order) : undefined,
+    novedadActual: r.novelty ? String(r.novelty) : undefined,
+    etaTexto: r.appointment_fulfillment ? String(r.appointment_fulfillment) : undefined,
+    destinoLugar: r.destiny_location_name ? String(r.destiny_location_name) : undefined,
+    ultimoReporteGps: parseFechaControlT(r.latest_gps_report_Controlt || r.latest_gps_report)?.toISOString(),
+    latitud: r.latitude !== undefined && r.latitude !== null && r.latitude !== '' ? Number(r.latitude) : undefined,
+    longitud: r.longitude !== undefined && r.longitude !== null && r.longitude !== '' ? Number(r.longitude) : undefined,
   };
 }
 
@@ -96,13 +131,82 @@ export function mapAlarmaControlT(a: any): Alarma {
     conductor: String(a.driver_name || a.driverName || 'Sin conductor'),
     telefono: String(a.driver_phone || a.driverPhone || ''),
     cliente: String(a.company_customer_name || a.customerName || a.client || 'General'),
-    fechaHora: String(a.alarm_date || a.alarmDate || ''),
+    fechaHora: String(a.create_on || a.alarm_date || a.alarmDate || ''),
     ubicacion: String(a.address || a.current_address_location || a.currentLocation || 'En ruta'),
     velocidadKmh: Number(a.speed || 0),
     semaforoETA: semaforoDesdeControlT(a),
     ultimoEventoResumen: String(a.last_event || a.lastEvent || ''),
     estado: 'PENDIENTE',
+    idMonitoreo: a.id_monitoring_order !== undefined && a.id_monitoring_order !== null ? String(a.id_monitoring_order) : undefined,
+    estadoViaje: a.state_travel ? String(a.state_travel) : undefined,
+    novedadViaje: a.novelty ? String(a.novelty) : undefined,
+    motivosNoAutomatica: motivosNoAtencionAutomatica(a),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Requerimiento 1.1 — Condiciones de atención automática
+// ---------------------------------------------------------------------------
+
+/**
+ * Las alarmas de ControlT no traen semáforo, estado ni novedad del viaje: se cruzan con el
+ * resumen de viajes por id_monitoring_order. Los valores de la alarma tienen prioridad,
+ * excepto los nulos (que no deben borrar el dato del viaje).
+ */
+export function enriquecerAlarmas(alarmasCrudas: any[], viajesCrudos: any[] | null): any[] {
+  const porMonitoreo = new Map<string, any>();
+  for (const v of viajesCrudos || []) {
+    if (v?.id_monitoring_order !== undefined && v?.id_monitoring_order !== null) porMonitoreo.set(String(v.id_monitoring_order), v);
+  }
+  return alarmasCrudas.map((a) => {
+    const viaje = porMonitoreo.get(String(a?.id_monitoring_order ?? ''));
+    const sinNulos = Object.fromEntries(Object.entries(a || {}).filter(([, v]) => v !== null && v !== undefined && v !== ''));
+    return viaje ? { ...viaje, ...sinNulos, __conViaje: true } : { ...sinNulos, __conViaje: false };
+  });
+}
+
+export function esLlamadaDeSeguimiento(a: any): boolean {
+  return normalizarTexto(a?.alarm_name || a?.eventName || a?.event).includes('SEGUIMIENTO');
+}
+
+/**
+ * Condiciones que se pueden evaluar sin consultar el GPS. Devuelve los motivos por los que
+ * la alarma NO cumple (lista vacía = cumple). La condición de movimiento se verifica aparte,
+ * con la posición GPS en vivo, justo antes de atender.
+ */
+export function motivosNoAtencionAutomatica(a: any): string[] {
+  const motivos: string[] = [];
+  if (!esLlamadaDeSeguimiento(a)) motivos.push('No es llamada de seguimiento');
+  if (a?.__conViaje === false) {
+    motivos.push('Sin datos del viaje en ControlT');
+    return motivos;
+  }
+  if (semaforoDesdeControlT(a) !== 'A_TIEMPO') motivos.push('Semáforo no está en verde');
+  const estado = normalizarTexto(a?.state_travel);
+  if (estado !== 'EN TRANSITO') motivos.push(`Viaje ${a?.state_travel ? `en estado «${a.state_travel}»` : 'sin estado'}`);
+  if (normalizarTexto(a?.novelty).includes('FALLA MECANICA')) motivos.push('Novedad anterior: falla mecánica');
+  return motivos;
+}
+
+/**
+ * Verifica con la posición GPS en vivo que el vehículo NO esté detenido.
+ * Si no hay reporte reciente se considera no verificable (y la alarma queda para el auxiliar).
+ */
+export async function verificarMovimiento(placa: string): Promise<{ enMovimiento: boolean; velocidad: number | null; motivo?: string }> {
+  try {
+    const data: any = await controltClient.getCurrentPosition(placa);
+    const pos = data?.result ?? data;
+    if (!pos || typeof pos !== 'object') return { enMovimiento: false, velocidad: null, motivo: 'Sin posición GPS' };
+    const velocidad = Number(String(pos.speed ?? '').replace(',', '.'));
+    const fecha = parseFechaControlT(pos.dateGPS || pos.createdOn);
+    if (!fecha || Date.now() - fecha.getTime() > GPS_VIGENCIA_MINUTOS * 60_000) {
+      return { enMovimiento: false, velocidad: isFinite(velocidad) ? velocidad : null, motivo: `GPS sin reporte en los últimos ${GPS_VIGENCIA_MINUTOS} min` };
+    }
+    if (!isFinite(velocidad) || velocidad <= 0) return { enMovimiento: false, velocidad: isFinite(velocidad) ? velocidad : null, motivo: 'Vehículo detenido' };
+    return { enMovimiento: true, velocidad };
+  } catch (err: any) {
+    return { enMovimiento: false, velocidad: null, motivo: 'No se pudo consultar el GPS' };
+  }
 }
 
 function mapViajeMySql(r: any): Viaje {
@@ -303,9 +407,9 @@ export async function obtenerViajes(
 export async function obtenerAlarmasPendientes(
   prioridad: string = 'TODAS'
 ): Promise<{ alarmas: Alarma[]; disponible: boolean }> {
-  const crudas = await obtenerAlarmasCrudasControlT();
+  const [crudas, viajes] = await Promise.all([obtenerAlarmasCrudasControlT(), obtenerViajesCrudosControlT()]);
   if (crudas === null) return { alarmas: [], disponible: false };
-  let alarmas = crudas.map(mapAlarmaControlT).filter((a) => a.id);
+  let alarmas = enriquecerAlarmas(crudas, viajes).map(mapAlarmaControlT).filter((a) => a.id);
   if (prioridad && prioridad !== 'TODAS') alarmas = alarmas.filter((a) => a.prioridad === prioridad);
   return { alarmas, disponible: true };
 }
@@ -380,15 +484,9 @@ export async function obtenerMetricas(): Promise<{ metricas: ResumenMetricas; fu
 // Acciones (siempre contra ControlT, con auditoría del resultado real)
 // ---------------------------------------------------------------------------
 
+/** Cumple las condiciones de 1.1 que no requieren GPS (la de movimiento se verifica al atender). */
 export function esCandidataLoteATiempo(a: any): boolean {
-  const ev = String(a?.alarm_name || a?.eventName || a?.event || '').toUpperCase();
-  return semaforoDesdeControlT(a) === 'A_TIEMPO' && ev.includes('SEGUIMIENTO');
-}
-
-function comentarioEnRuta(a: any): string {
-  const speed = Number(a?.speed || 0);
-  const address = a?.address || a?.current_address_location || 'En ruta';
-  return `Vehículo en tránsito normal a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
+  return motivosNoAtencionAutomatica(a).length === 0;
 }
 
 export type ResultadoAtencion =
@@ -403,15 +501,15 @@ async function atenderCruda(
   ctx: { usuario: string; canal: CanalOrigen; comentario?: string; username?: string }
 ): Promise<ResultadoAtencion> {
   const alarma = mapAlarmaControlT(cruda);
-  const comentario = ctx.comentario || comentarioEnRuta(cruda);
+  const comentario = ctx.comentario || COMENTARIO_EN_RUTA;
   let respuesta: any = null;
   try {
     respuesta = await controltClient.attendAlarm({
       idMonitoringOrdersAlarm: alarma.id,
       numberTrip: alarma.nroViaje,
       licensePlate: alarma.placa,
-      noveltySelected: 1,
-      codeNoveltySelected: 'EN_RUTA',
+      noveltySelected: NOVEDAD_EN_RUTA_ID,
+      codeNoveltySelected: NOVEDAD_EN_RUTA_CODIGO,
       comment: comentario,
       address: alarma.ubicacion,
       username: ctx.username,
@@ -488,38 +586,59 @@ export async function atenderAlarmaReal(params: {
   return atenderCruda(cruda, params);
 }
 
+export interface AlarmaOmitida {
+  alarma: Alarma;
+  motivo: string;
+}
+
 /**
- * Atiende en lote las alarmas de "LLAMADA DE SEGUIMIENTO" de vehículos A TIEMPO
- * tomadas de la cola real de ControlT.
+ * Requerimiento 1.1 — Atiende en lote las llamadas de seguimiento que cumplen TODAS las condiciones:
+ *  1. Semáforo en verde.  2. Viaje «En tránsito».  3. Novedad anterior distinta de «Falla mecánica».
+ *  4. Vehículo en movimiento según el GPS en vivo.
+ * Registra la novedad «En ruta sin novedad alguna» (42) con el comentario «Cargado en ruta sin novedad at.».
+ * Las alarmas que no cumplen quedan pendientes para el auxiliar de tráfico.
  */
 export async function atenderLoteATiempoReal(params: {
   usuario: string;
   canal: CanalOrigen;
   limite?: number;
   username?: string;
+  /** Datos ya descargados en el mismo ciclo (evita volver a pedirlos a ControlT). */
+  alarmasCrudas?: any[];
+  viajesCrudos?: any[] | null;
 }): Promise<{
   disponible: boolean;
   candidatas: number;
   atendidas: Alarma[];
   fallidas: Alarma[];
   duplicadas: Alarma[];
+  omitidas: AlarmaOmitida[];
 }> {
-  const crudas = await obtenerAlarmasCrudasControlT(params.username);
-  if (crudas === null) return { disponible: false, candidatas: 0, atendidas: [], fallidas: [], duplicadas: [] };
+  const [crudas, viajes] = params.alarmasCrudas
+    ? [params.alarmasCrudas, params.viajesCrudos ?? null]
+    : await Promise.all([obtenerAlarmasCrudasControlT(params.username), obtenerViajesCrudosControlT(params.username)]);
+  const vacio = { candidatas: 0, atendidas: [], fallidas: [], duplicadas: [], omitidas: [] };
+  if (crudas === null) return { disponible: false, ...vacio };
 
-  const candidatas = crudas.filter(esCandidataLoteATiempo);
+  const candidatas = enriquecerAlarmas(crudas, viajes).filter(esCandidataLoteATiempo);
   const limite = Math.max(1, Math.min(20, Math.floor(params.limite || 10)));
   const lote = candidatas.slice(0, limite);
 
   const atendidas: Alarma[] = [];
   const fallidas: Alarma[] = [];
   const duplicadas: Alarma[] = [];
+  const omitidas: AlarmaOmitida[] = [];
   // Secuencial: evita saturar ControlT y respeta el reclamo atómico por alarma
   for (const c of lote) {
-    const r = await atenderCruda(c, params);
+    const mov = await verificarMovimiento(String(c.license_plate || ''));
+    if (!mov.enMovimiento) {
+      omitidas.push({ alarma: mapAlarmaControlT(c), motivo: mov.motivo || 'Vehículo detenido' });
+      continue;
+    }
+    const r = await atenderCruda(c, { usuario: params.usuario, canal: params.canal, username: params.username, comentario: COMENTARIO_EN_RUTA });
     if (r.estado === 'OK') atendidas.push(r.alarma);
     else if (r.estado === 'DUPLICADA') duplicadas.push(r.alarma);
     else if (r.estado === 'FALLIDA') fallidas.push(r.alarma);
   }
-  return { disponible: true, candidatas: candidatas.length, atendidas, fallidas, duplicadas };
+  return { disponible: true, candidatas: candidatas.length, atendidas, fallidas, duplicadas, omitidas };
 }

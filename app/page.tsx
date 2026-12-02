@@ -8,6 +8,7 @@ import { AlarmInbox } from '@/components/views/AlarmInbox';
 import { TripsView } from '@/components/views/TripsView';
 import { HistoryView, type HistorialItem } from '@/components/views/HistoryView';
 import { AdminView } from '@/components/views/AdminView';
+import { CitasPanel, type IncidenteCita } from '@/components/views/CitasPanel';
 import { TrafficChat } from '@/components/TrafficChat';
 import { LoginForm } from '@/components/LoginForm';
 import { UserManagementModal } from '@/components/UserManagementModal';
@@ -30,6 +31,7 @@ export default function Home() {
   const [alarmas, setAlarmas] = useState<Alarma[]>([]);
   const [alarmasDisponibles, setAlarmasDisponibles] = useState(true);
   const [historial, setHistorial] = useState<HistorialItem[]>([]);
+  const [incidentes, setIncidentes] = useState<IncidenteCita[]>([]);
   const [piloto, setPiloto] = useState(false);
   const [alertas, setAlertas] = useState(false);
 
@@ -44,10 +46,11 @@ export default function Home() {
   const cargarDatos = useCallback(async () => {
     setCargando(true);
     try {
-      const [rResumen, rAlarmas, rConfig] = await Promise.all([
+      const [rResumen, rAlarmas, rConfig, rIncidentes] = await Promise.all([
         fetch('/api/controlt/summary'),
         fetch('/api/controlt/alarms'),
         fetch('/api/admin/config'),
+        fetch('/api/incidentes'),
       ]);
       if (rResumen.status === 401) {
         setUsuario(null);
@@ -56,6 +59,8 @@ export default function Home() {
       const resumen = await rResumen.json();
       const dAlarmas = await rAlarmas.json();
       const config = await rConfig.json().catch(() => null);
+      const dIncidentes = await rIncidentes.json().catch(() => null);
+      if (dIncidentes?.success) setIncidentes(dIncidentes.incidentes || []);
 
       if (resumen.success) {
         setMetricas(resumen.metricas);
@@ -253,6 +258,10 @@ export default function Home() {
                 setVista('viajes');
               }}
             />
+            <CitasPanel incidentes={incidentes} onJustificado={() => {
+              setAviso({ tipo: 'ok', texto: 'Justificación guardada. Se suspenden los recordatorios.' });
+              cargarDatos();
+            }} />
             <AlarmInbox
               alarmas={alarmas}
               disponible={alarmasDisponibles}

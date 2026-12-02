@@ -1,5 +1,6 @@
 import { controltClient, isAttendSuccess, isDuplicateAttend } from '@/lib/controlt-service';
-import { obtenerViajesCrudosControlT, obtenerAlarmasCrudasControlT, mapViajeControlT } from '@/lib/fleet-repository';
+import { obtenerResumenViajesCompleto, obtenerAlarmasCrudasControlT, mapViajeControlT, atenderLoteATiempoReal } from '@/lib/fleet-repository';
+import { procesarIncidentesCita } from '@/lib/incidentes';
 import { notificarResponsables } from '@/lib/notificaciones';
 import {
   getMySqlPool,
@@ -37,6 +38,9 @@ export interface CicloMonitoreoResult {
   detallesAnomalias: AnomaliaCritica[];
   controltDisponible?: boolean;
   omitido?: string;
+  candidatasPiloto?: number;
+  alarmasOmitidasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
+  incidentesCita?: { abiertos: number; nuevos: number; recordatorios: number; cerrados: number };
 }
 
 /**
@@ -68,7 +72,8 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   // 1. Obtener viajes y alarmas EN VIVO de ControlT.
   //    Regla: datos reales o nada. Si ControlT no responde NO se usan datos de ejemplo:
   //    se omite el ciclo para no sincronizar ni alertar sobre información falsa.
-  const viajesCrudos = await obtenerViajesCrudosControlT();
+  const resumenViajes = await obtenerResumenViajesCompleto();
+  const viajesCrudos = resumenViajes ? resumenViajes.result : null;
   const alarmasCrudas = await obtenerAlarmasCrudasControlT();
   const rawTrips: any[] = viajesCrudos || [];
   const rawAlarms: any[] = alarmasCrudas || [];
@@ -136,65 +141,34 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
   // RUTINA A: PILOTO DE SEGUIMIENTO (Solo si el Administrador lo activó)
   // =========================================================================
   if (pilotoSeguimientoActivo) {
-    const candidatas = rawAlarms.filter((a: any) => {
-      const snp = String(a.state_next_point || a.stateNextPoint || '');
-      const desc = String(a.description_state_next_point || '').toUpperCase();
-      const ev = String(a.alarm_name || a.eventName || a.event || '').toUpperCase();
-      const isATiempo = snp === '1' || desc.includes('A TIEMPO');
-      const isSeguimiento = ev.includes('LLAMADA DE SEGUIMIENTO') || ev.includes('SEGUIMIENTO');
-      return isATiempo && isSeguimiento;
-    });
+    // Requerimiento 1.1: misma regla que el botón de lote del tablero (verde, En tránsito,
+    // novedad distinta de falla mecánica y vehículo en movimiento según GPS en vivo).
+    try {
+      const lote = await atenderLoteATiempoReal({
+        usuario: 'Piloto Automático ToCIE',
+        canal: 'PILOTO_AUTOMATICO',
+        limite: 15,
+        alarmasCrudas: rawAlarms,
+        viajesCrudos: viajesCrudos,
+      });
+      resultado.alarmasAtendidasAutomaticamente = lote.atendidas.length;
+      resultado.detallesAtenciones = lote.atendidas.map((a) => ({ placa: a.placa, viaje: a.nroViaje, evento: a.evento }));
+      resultado.alarmasOmitidasPiloto = lote.omitidas.map((o) => ({ placa: o.alarma.placa, viaje: o.alarma.nroViaje, motivo: o.motivo }));
+      resultado.candidatasPiloto = lote.candidatas;
+      if (lote.fallidas.length) console.warn(`[Piloto] ControlT rechazó ${lote.fallidas.length} atenciones`);
+    } catch (err: any) {
+      console.error('Error en piloto automático:', err.message);
+    }
+  }
 
-    for (const c of candidatas) {
-      try {
-        const alarmId = c.id_monitoring_orders_alarm || c.id_monitoring_order_alarm || c.idAlarm || c.id;
-        const tripNum = String(c.trip_number || c.tripNumber || 'N/A');
-        const plate = String(c.license_plate || c.vehiclePlate || 'N/A');
-        const speed = c.speed || 0;
-        const address = c.address || c.current_address_location || 'En ruta';
-        const comment = `Vehículo en movimiento a ${speed} km/h en ${address}. Ruta sin novedad alguna.`;
-
-        // Las alarmas provienen de ControlT en vivo (el ciclo se omite si no hay conexión)
-        const resp = await controltClient.attendAlarm({
-          idMonitoringOrdersAlarm: alarmId,
-          numberTrip: tripNum,
-          licensePlate: plate,
-          noveltySelected: 1, // "En ruta sin novedad alguna"
-          codeNoveltySelected: 'EN_RUTA',
-          comment,
-          address,
-        });
-        if (isDuplicateAttend(resp)) {
-          // Otro canal ya la atendió o la está atendiendo: no auditar ni contar
-          continue;
-        }
-        const exitoso = isAttendSuccess(resp);
-
-        await registrarAuditoriaDB({
-          alarmaId: String(alarmId),
-          nroViaje: tripNum,
-          placa: plate,
-          novedad: 'En ruta sin novedad alguna',
-          comentario: comment,
-          canalOrigen: 'PILOTO_AUTOMATICO',
-          usuarioOrigen: 'Piloto Automático ToCIE',
-          exitoso,
-        });
-
-        if (!exitoso) {
-          console.warn(`[Piloto] ControlT no confirmó la atención de ${plate} (alarma ${alarmId})`);
-          continue;
-        }
-
-        resultado.alarmasAtendidasAutomaticamente++;
-        resultado.detallesAtenciones.push({
-          placa: plate,
-          viaje: tripNum,
-          evento: c.alarm_name || c.eventName || 'LLAMADA DE SEGUIMIENTO',
-        });
-      } catch (err: any) {
-        console.error('Error atendiendo alarma en piloto automático:', err.message);
-      }
+  // =========================================================================
+  // RUTINA C: SEGUIMIENTO DE CITAS DE DESCARGUE (requerimientos 1.2 y 2.4)
+  // =========================================================================
+  if (rawTrips.length > 0) {
+    try {
+      resultado.incidentesCita = await procesarIncidentesCita(rawTrips, Boolean(resumenViajes?.completo), alertasSeguridadActivas);
+    } catch (err: any) {
+      console.error('[Incidentes] Error procesando citas:', err.message);
     }
   }
 

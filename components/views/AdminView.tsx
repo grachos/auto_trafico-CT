@@ -131,14 +131,14 @@ export function AdminView({
           <div className="divide-y divide-[#E8EFE9]">
             <Interruptor
               etiqueta="Piloto de seguimiento"
-              descripcion="El servidor atiende automáticamente las llamadas de seguimiento que cumplen las condiciones de atención automática. Las demás quedan pendientes para el auxiliar."
+              descripcion="Cada 5 minutos el servidor atiende las llamadas de seguimiento con semáforo verde, viaje en tránsito, sin falla mecánica y vehículo en movimiento según GPS. Registra «En ruta sin novedad alguna» con el comentario «Cargado en ruta sin novedad at.». Las demás quedan para el auxiliar."
               activo={piloto}
               ocupado={ocupado}
               onCambiar={() => cambiar(onCambiarPiloto)}
             />
             <Interruptor
               etiqueta="Alertas críticas por Telegram"
-              descripcion="Envía al coordinador del cliente los desvíos, zonas prohibidas y excesos de velocidad detectados en cada ciclo."
+              descripcion="Envía al coordinador del cliente los desvíos, zonas prohibidas y excesos de velocidad, y los viajes que pierden o están por perder la cita de descargue."
               activo={alertas}
               ocupado={ocupado}
               onCambiar={() => cambiar(onCambiarAlertas)}

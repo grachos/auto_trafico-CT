@@ -3,6 +3,8 @@ import { ejecutarCicloMonitoreoInteligente } from '@/lib/monitoring-engine';
 import { safeEqual } from '@/lib/auth-guard';
 
 export const dynamic = 'force-dynamic';
+// Ciclo completo: viajes, alarmas, GPS de candidatas, atenciones, incidentes y alertas
+export const maxDuration = 120;
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
