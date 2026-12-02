@@ -203,6 +203,9 @@ const coordenadaValida = (v: ViajeGps) =>
   isFinite(v.lat) && isFinite(v.lon) && !(v.lat === 0 && v.lon === 0) && Math.abs(v.lat) <= 90 && Math.abs(v.lon) <= 180;
 
 export interface ResumenDetenciones {
+  /** Viajes en tránsito recibidos y cuántos no traen coordenadas o fecha GPS válidas. */
+  enTransito: number;
+  sinPosicionValida: number;
   conPosicion: number;
   enMovimiento: number;
   detenidos: number;
@@ -231,6 +234,8 @@ export async function procesarDetenciones(
   ahora: Date = new Date()
 ): Promise<ResumenDetenciones> {
   const resumen: ResumenDetenciones = {
+    enTransito: 0,
+    sinPosicionValida: 0,
     conPosicion: 0,
     enMovimiento: 0,
     detenidos: 0,
@@ -337,7 +342,11 @@ export async function procesarDetenciones(
       for (const e of eventos) await cerrar(e, v.gpsEn, `El viaje pasó a otro estado`);
       continue;
     }
-    if (!coordenadaValida(v) || !v.gpsEn) continue;
+    resumen.enTransito++;
+    if (!coordenadaValida(v) || !v.gpsEn) {
+      resumen.sinPosicionValida++;
+      continue;
+    }
     resumen.conPosicion++;
 
     // ---------------- 2.1 Sin trazabilidad ----------------
