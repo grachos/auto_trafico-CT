@@ -285,6 +285,7 @@ export class ControlTApiClient {
       'time-zone': '-05:00',
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/plain, */*',
+      'Cache-Control': 'no-cache',
     };
   }
 
@@ -299,7 +300,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Home/resumeForUI?search=&size=${size}&page=${page}`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -309,7 +310,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -335,7 +336,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Home/alarms/attendForUI?search=&size=${size}&page=${page}`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -345,7 +346,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -486,7 +487,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Hub/CurrentPosition/${cleanPlate}`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -496,7 +497,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -522,7 +523,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Home/alarmsForUI?search=${encodeURIComponent(search)}&size=${size}&page=${page}`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -532,7 +533,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -564,7 +565,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Alarms/DetailsAlarm/${encodeURIComponent(String(idMonitoringOrder))}`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -574,7 +575,7 @@ export class ControlTApiClient {
         }
         headers = conZona(await this.getHeaders(username));
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -601,13 +602,13 @@ export class ControlTApiClient {
     const companyId = encodeURIComponent(String(process.env.CONTROLT_COMPANY_ID || tokenCache.idCompany || '616346'));
     const url = `${base}/Tracking/AllFinished/ByIdCompany/${companyId}/${page}/${size}?search=${encodeURIComponent(search.trim())}`;
     try {
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       if (res.status === 401) {
         tokenCache.token = null;
         tokenCache.expiresAt = null;
         headers = conZona(await this.getHeaders());
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
       if (!res.ok) {
         console.warn(`[ControlT] AllFinished status: ${res.status}`);
@@ -628,7 +629,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Binnacle/${idMonitoringOrder}?size=${size}&page=${page}&alarms=true&events=true`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -638,7 +639,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
@@ -665,7 +666,7 @@ export class ControlTApiClient {
 
     try {
       const url = `${apiBase}/Alarms/attend/NoveltiesByAlarm/${idMonitoringOrderAlarm}?search=&size=200&page=1`;
-      let res = await fetch(url, { method: 'GET', headers });
+      let res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
 
       if (res.status === 401) {
         if (username) this.userTokenCache.delete(username.trim().toLowerCase());
@@ -675,7 +676,7 @@ export class ControlTApiClient {
         }
         headers = await this.getHeaders(username);
         if (!headers) return null;
-        res = await fetch(url, { method: 'GET', headers });
+        res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
       }
 
       if (!res.ok) {
