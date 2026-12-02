@@ -550,6 +550,45 @@ export class ControlTApiClient {
   /**
    * API Binnacle: Bitácora completa de eventos y novedades de un viaje (GET /Binnacle/{idMonitoringOrder})
    */
+  /**
+   * Detalle de alarmas de un viaje (GET /Alarms/DetailsAlarm/{idMonitoringOrder}).
+   * Incluye el usuario que despacha el viaje (se usa para enrutar las notificaciones).
+   */
+  public async getAlarmDetails(idMonitoringOrder: string | number, username?: string) {
+    // ControlT solo devuelve las fechas de cargue y descargue si se indica la zona horaria
+    const conZona = (h: Record<string, string> | null) => (h ? { ...h, 'Time-Zone': '-05:00' } : null);
+    let headers = conZona(await this.getHeaders(username));
+    if (!headers) return null;
+
+    const apiBase = this.getApiBaseUrl();
+
+    try {
+      const url = `${apiBase}/Alarms/DetailsAlarm/${encodeURIComponent(String(idMonitoringOrder))}`;
+      let res = await fetch(url, { method: 'GET', headers });
+
+      if (res.status === 401) {
+        if (username) this.userTokenCache.delete(username.trim().toLowerCase());
+        else {
+          tokenCache.token = null;
+          tokenCache.expiresAt = null;
+        }
+        headers = conZona(await this.getHeaders(username));
+        if (!headers) return null;
+        res = await fetch(url, { method: 'GET', headers });
+      }
+
+      if (!res.ok) {
+        console.warn(`[ControlT] DetailsAlarm status: ${res.status}`);
+        return { __httpStatus: res.status };
+      }
+
+      return await res.json();
+    } catch (err: any) {
+      console.error(`[ControlT] Error en getAlarmDetails(${idMonitoringOrder}):`, err.message);
+      return null;
+    }
+  }
+
   public async getTripBinnacle(idMonitoringOrder: string | number, size: number = 50, page: number = 1, username?: string) {
     let headers = await this.getHeaders(username);
     if (!headers) return null;
