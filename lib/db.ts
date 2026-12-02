@@ -1009,3 +1009,118 @@ export async function canjearCodigoVinculacion(
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Coordinadores por cliente
+// Cada alerta de un viaje se envía a los coordinadores asignados a su cliente
+// (a su Telegram vinculado). Si el cliente no tiene coordinador, se avisa a todos.
+// ---------------------------------------------------------------------------
+
+let coordinadoresTableReady = false;
+
+async function ensureCoordinadoresTable(p: Pool): Promise<void> {
+  if (coordinadoresTableReady) return;
+  await crearTablaSiPermitido(p, `
+    CREATE TABLE IF NOT EXISTS coordinadores_cliente (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      cliente VARCHAR(150) NOT NULL,
+      usuario_controlt VARCHAR(120) NOT NULL,
+      creado_por VARCHAR(120) NULL,
+      creado TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_cliente_usuario (cliente, usuario_controlt),
+      INDEX idx_coord_cliente (cliente)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  coordinadoresTableReady = true;
+}
+
+function normalizarCliente(c: string): string {
+  return String(c || '').trim().toUpperCase().replace(/\s+/g, ' ');
+}
+
+export interface CoordinadorCliente {
+  id: number;
+  cliente: string;
+  usuario: string;
+  nombre: string;
+  telegramVinculado: boolean;
+}
+
+export async function listarCoordinadores(): Promise<CoordinadorCliente[]> {
+  const p = getMySqlPool();
+  if (!p) return [];
+  await ensureCoordinadoresTable(p);
+  const [rows]: any = await p.execute(`
+    SELECT c.id, c.cliente, c.usuario_controlt AS usuario,
+           COALESCE(r.nombre, c.usuario_controlt) AS nombre,
+           EXISTS(
+             SELECT 1 FROM usuarios_controlt_sesiones s
+             WHERE LOWER(s.usuario_controlt) = LOWER(c.usuario_controlt) AND s.canal = 'TELEGRAM' AND s.activo = 1
+           ) AS telegram
+    FROM coordinadores_cliente c
+    LEFT JOIN usuarios_controlt_registro r ON LOWER(r.usuario_controlt) = LOWER(c.usuario_controlt)
+    ORDER BY c.cliente, nombre
+  `);
+  return (rows || []).map((r: any) => ({
+    id: Number(r.id),
+    cliente: r.cliente,
+    usuario: r.usuario,
+    nombre: r.nombre,
+    telegramVinculado: Boolean(Number(r.telegram)),
+  }));
+}
+
+export async function agregarCoordinador(cliente: string, usuario: string, creadoPor: string): Promise<void> {
+  const p = getMySqlPool();
+  if (!p) throw new Error('Base de datos no disponible.');
+  await ensureCoordinadoresTable(p);
+  await p.execute(
+    `INSERT IGNORE INTO coordinadores_cliente (cliente, usuario_controlt, creado_por) VALUES (?, ?, ?)`,
+    [normalizarCliente(cliente), usuario.trim().toLowerCase(), creadoPor]
+  );
+}
+
+export async function eliminarCoordinador(id: number): Promise<void> {
+  const p = getMySqlPool();
+  if (!p) throw new Error('Base de datos no disponible.');
+  await ensureCoordinadoresTable(p);
+  await p.execute(`DELETE FROM coordinadores_cliente WHERE id = ?`, [id]);
+}
+
+/** Chat IDs de Telegram de los coordinadores asignados al cliente (solo usuarios activos y vinculados). */
+export async function obtenerChatsCoordinadores(cliente: string): Promise<string[]> {
+  const p = getMySqlPool();
+  if (!p || !cliente) return [];
+  try {
+    await ensureCoordinadoresTable(p);
+    const [rows]: any = await p.execute(
+      `SELECT DISTINCT s.identificador_canal AS chat
+       FROM coordinadores_cliente c
+       JOIN usuarios_controlt_sesiones s
+         ON LOWER(s.usuario_controlt) = LOWER(c.usuario_controlt) AND s.canal = 'TELEGRAM' AND s.activo = 1
+       LEFT JOIN usuarios_controlt_registro r ON LOWER(r.usuario_controlt) = LOWER(c.usuario_controlt)
+       WHERE c.cliente = ? AND COALESCE(r.estado, 'ACTIVO') = 'ACTIVO'`,
+      [normalizarCliente(cliente)]
+    );
+    return (rows || []).map((r: any) => String(r.chat)).filter(Boolean);
+  } catch (err: any) {
+    console.warn('[Coordinadores] No se pudo consultar coordinadores:', err.code || err.message);
+    return [];
+  }
+}
+
+/** Clientes con viajes vigentes (para asignar coordinadores). */
+export async function listarClientesActivos(): Promise<string[]> {
+  const p = getMySqlPool();
+  if (!p) return [];
+  try {
+    const [rows]: any = await p.execute(
+      `SELECT DISTINCT UPPER(TRIM(cliente)) AS cliente FROM viajes
+       WHERE actualizado_en >= (CURRENT_TIMESTAMP - INTERVAL 1 DAY) AND cliente IS NOT NULL AND cliente <> ''
+       ORDER BY cliente`
+    );
+    return (rows || []).map((r: any) => String(r.cliente));
+  } catch {
+    return [];
+  }
+}

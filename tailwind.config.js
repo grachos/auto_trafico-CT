@@ -7,6 +7,10 @@ module.exports = {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
+        plate: ['var(--font-plate)', 'var(--font-sans)', 'sans-serif'],
+      },
       colors: {
         elogia: {
           50: '#F5F8F5',
