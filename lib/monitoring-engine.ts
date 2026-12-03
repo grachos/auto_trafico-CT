@@ -51,6 +51,8 @@ export interface CicloMonitoreoResult {
   };
   candidatasPiloto?: number;
   alarmasOmitidasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
+  /** Atenciones del piloto que ControlT no confirmó, con lo que respondió. */
+  alarmasRechazadasPiloto?: Array<{ placa: string; viaje: string; motivo: string }>;
   incidentesCita?: { abiertos: number; nuevos: number; recordatorios: number; cerrados: number };
   despachadores?: { conocidos: number; consultados: number; nuevos: number; pendientes: number };
   detenciones?: ResumenDetenciones;
@@ -177,6 +179,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
       resultado.detallesAtenciones = lote.atendidas.map((a) => ({ placa: a.placa, viaje: a.nroViaje, evento: a.evento }));
       resultado.alarmasOmitidasPiloto = lote.omitidas.map((o) => ({ placa: o.alarma.placa, viaje: o.alarma.nroViaje, motivo: o.motivo }));
       resultado.candidatasPiloto = lote.candidatas;
+      resultado.alarmasRechazadasPiloto = lote.rechazos.map((o) => ({ placa: o.alarma.placa, viaje: o.alarma.nroViaje, motivo: o.motivo }));
       if (lote.fallidas.length) console.warn(`[Piloto] ControlT rechazó ${lote.fallidas.length} atenciones`);
     } catch (err: any) {
       console.error('Error en piloto automático:', err.message);

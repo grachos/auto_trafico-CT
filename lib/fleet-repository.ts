@@ -591,6 +591,21 @@ async function atenderCruda(
 ): Promise<ResultadoAtencion> {
   const alarma = mapAlarmaControlT(cruda);
   const comentario = ctx.comentario || COMENTARIO_EN_RUTA;
+  const revisor = String(cruda?.user_who_reviews || '').trim();
+
+  // Solo se atiende lo que está AHORA en «Alarmas por atender» de ControlT (se consulta justo antes de enviar):
+  // ControlT responde 200 sin guardar nada si la alarma ya no está en la cola.
+  const colaActual = await obtenerAlarmasCrudasControlT(ctx.username).catch(() => null);
+  const enCola = colaActual ? colaActual.find((a: any) => idAlarmaControlT(a) === alarma.id) : undefined;
+  if (colaActual && !enCola) {
+    return {
+      estado: 'FALLIDA',
+      alarma,
+      respuesta: null,
+      mensaje: 'La alarma ya no está en «Alarmas por atender» de ControlT; no se envió.',
+    };
+  }
+
   const novedad = await elegirNovedadEnRuta(cruda, ctx.username);
   if (!novedad) {
     return {
@@ -656,9 +671,11 @@ async function atenderCruda(
     atendidaPor: ctx.usuario,
   };
   if (ok) return { estado: 'OK', alarma: atendida, respuesta: verificadaEnCola ? { ...respuesta, verificadaEnCola: true } : respuesta };
-  const detalle = respuesta
-    ? ` (HTTP ${respuesta.httpStatus ?? '?'}: ${String(respuesta.cuerpo ?? respuesta.message ?? respuesta.error ?? JSON.stringify(respuesta)).slice(0, 160)})`
-    : ' (sin respuesta)';
+  const detalle =
+    (respuesta
+      ? ` (HTTP ${respuesta.httpStatus ?? '?'}: ${String(respuesta.cuerpo ?? respuesta.message ?? respuesta.error ?? JSON.stringify(respuesta)).slice(0, 160) || 'cuerpo vacío'})`
+      : ' (sin respuesta)') +
+    (revisor ? `; revisor asignado en ControlT: ${revisor}; enviado como: ${ctx.username || 'cuenta del servidor'}` : '');
   return {
     estado: 'FALLIDA',
     alarma: atendida,
@@ -730,11 +747,13 @@ export async function atenderLoteATiempoReal(params: {
   fallidas: Alarma[];
   duplicadas: Alarma[];
   omitidas: AlarmaOmitida[];
+  /** Atenciones enviadas que ControlT no confirmó, con su respuesta (diagnóstico). */
+  rechazos: AlarmaOmitida[];
 }> {
   const [crudas, viajes] = params.alarmasCrudas
     ? [params.alarmasCrudas, params.viajesCrudos ?? null]
     : await Promise.all([obtenerAlarmasCrudasControlT(params.username), obtenerViajesCrudosControlT(params.username)]);
-  const vacio = { candidatas: 0, atendidas: [], fallidas: [], duplicadas: [], omitidas: [] };
+  const vacio = { candidatas: 0, atendidas: [], fallidas: [], duplicadas: [], omitidas: [], rechazos: [] };
   if (crudas === null) return { disponible: false, ...vacio };
 
   const candidatas = enriquecerAlarmas(crudas, viajes).filter(esCandidataLoteATiempo);
@@ -745,6 +764,7 @@ export async function atenderLoteATiempoReal(params: {
   const fallidas: Alarma[] = [];
   const duplicadas: Alarma[] = [];
   const omitidas: AlarmaOmitida[] = [];
+  const rechazos: AlarmaOmitida[] = [];
   // Secuencial: evita saturar ControlT y respeta el reclamo atómico por alarma
   for (const c of lote) {
     const mov = await verificarMovimiento(String(c.license_plate || ''));
@@ -756,7 +776,10 @@ export async function atenderLoteATiempoReal(params: {
     if (r.estado === 'OK') atendidas.push(r.alarma);
     else if (r.estado === 'DUPLICADA') duplicadas.push(r.alarma);
     else if (r.estado === 'FALLIDA' && r.respuesta === null) omitidas.push({ alarma: r.alarma, motivo: r.mensaje });
-    else if (r.estado === 'FALLIDA') fallidas.push(r.alarma);
+    else if (r.estado === 'FALLIDA') {
+      fallidas.push(r.alarma);
+      rechazos.push({ alarma: r.alarma, motivo: r.mensaje });
+    }
   }
-  return { disponible: true, candidatas: candidatas.length, atendidas, fallidas, duplicadas, omitidas };
+  return { disponible: true, candidatas: candidatas.length, atendidas, fallidas, duplicadas, omitidas, rechazos };
 }
