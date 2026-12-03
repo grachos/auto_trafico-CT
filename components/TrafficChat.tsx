@@ -22,7 +22,7 @@ export const TrafficChat: React.FC<TrafficChatProps> = ({
       id: 'welcome',
       sender: 'agent',
       text: '👋 ¡Hola! Soy el **Copiloto de Tráfico ToCIE (Torre de Control Inteligente Elogia)**.\n\nPuedes darme instrucciones operativas en lenguaje natural como:\n• *"Atiende las alarmas de los viajes a tiempo"*\n• *"Dame el reporte de semáforo ETA"*\n• *"¿Cuáles son las alarmas críticas activas?"*\n• *"Consulta el estado de la placa KUS253"*',
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' }),
     },
   ]);
   const [isSending, setIsSending] = useState(false);
@@ -46,7 +46,7 @@ export const TrafficChat: React.FC<TrafficChatProps> = ({
       id: `usr-${Date.now()}`,
       sender: 'user',
       text: text.trim(),
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' }),
     };
 
     setMessages(prev => [...prev, userMsg]);
@@ -73,7 +73,7 @@ export const TrafficChat: React.FC<TrafficChatProps> = ({
             id: `err-${Date.now()}`,
             sender: 'system',
             text: `❌ Error al procesar: ${data.error || 'No se pudo conectar con el agente'}`,
-            timestamp: new Date().toLocaleTimeString(),
+            timestamp: new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' }),
           },
         ]);
       }
@@ -84,7 +84,7 @@ export const TrafficChat: React.FC<TrafficChatProps> = ({
           id: `err-${Date.now()}`,
           sender: 'system',
           text: `❌ Error de red: ${err.message}`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' }),
         },
       ]);
     } finally {

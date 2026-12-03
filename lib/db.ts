@@ -500,8 +500,8 @@ export async function listarUsuariosParaAdmin(adminUser: string): Promise<any[]>
         r.nombre,
         r.estado,
         r.rol,
-        DATE_FORMAT(r.primer_login, '%Y-%m-%d %H:%i') as primerLogin,
-        DATE_FORMAT(r.ultimo_login, '%Y-%m-%d %H:%i') as ultimoLogin,
+        DATE_FORMAT(CONVERT_TZ(r.primer_login, @@session.time_zone, '-05:00'), '%Y-%m-%d %H:%i') as primerLogin,
+        DATE_FORMAT(CONVERT_TZ(r.ultimo_login, @@session.time_zone, '-05:00'), '%Y-%m-%d %H:%i') as ultimoLogin,
         r.ultimo_canal as ultimoCanal,
         COALESCE((
           SELECT GROUP_CONCAT(DISTINCT s.canal SEPARATOR ', ')
