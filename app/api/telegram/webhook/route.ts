@@ -19,6 +19,7 @@ import { getVehiclesPaginatedDirect, getVehiclesForReport, buildHtmlReport } fro
 import { controltClient } from '@/lib/controlt-service';
 import { safeEqual, firmarEnlaceReporte } from '@/lib/auth-guard';
 import { justificarIncidente, listarIncidentesVigentes } from '@/lib/incidentes';
+import { horaCO, fechaArchivoCO } from '@/lib/hora';
 
 function buildPaginationKeyboard(actionTaken?: any) {
   if (actionTaken?.type === 'PAGINATION_AVAILABLE' && actionTaken.pagination) {
@@ -577,7 +578,7 @@ export async function POST(request: Request) {
       const vehicles = await getVehiclesForReport('');
       const title = 'Reporte General de Flota ToCIE';
       const html = buildHtmlReport(vehicles, title);
-      const fileName = `Reporte_Flota_${new Date().toISOString().slice(0, 10)}.html`;
+      const fileName = `Reporte_Flota_${fechaArchivoCO()}.html`;
 
       await telegramService.sendDocument(
         chatId,
@@ -729,7 +730,7 @@ export async function POST(request: Request) {
       } else {
         let txt = `🚨 *Últimas ${ultimas.length} Alertas Críticas (Estado: ${estadoAlertas}):*\n\n`;
         for (const a of ultimas) {
-          txt += `• \`${a.placa}\` (*${a.tipo_evento}*): ${a.descripcion} — _${new Date(a.fecha_notificacion).toLocaleTimeString()}_\n`;
+          txt += `• \`${a.placa}\` (*${a.tipo_evento}*): ${a.descripcion} — _${horaCO(a.fecha_notificacion)}_\n`;
         }
         await telegramService.sendMessage(chatId, txt);
       }

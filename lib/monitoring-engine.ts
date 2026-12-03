@@ -12,6 +12,7 @@ import {
   registrarAlertaNotificada,
   registrarAuditoriaDB,
 } from '@/lib/db';
+import { horaCO } from '@/lib/hora';
 
 export interface AnomaliaCritica {
   tipo: 'FUERA_DE_RUTA' | 'ZONA_PROHIBIDA' | 'EXCESO_VELOCIDAD' | 'RETRASO_CRITICO';
@@ -250,7 +251,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
         velocidadKmh: velocidad,
         ubicacion,
         descripcion: `Alarma ${prioridad}: ${evento}. Vehículo fuera del corredor autorizado.`,
-        fechaHora: new Date().toLocaleTimeString(),
+        fechaHora: horaCO(),
       });
     }
 
@@ -267,7 +268,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
         velocidadKmh: velocidad,
         ubicacion,
         descripcion: `Ingreso o permanencia en zona de alto riesgo: ${evento}.`,
-        fechaHora: new Date().toLocaleTimeString(),
+        fechaHora: horaCO(),
       });
     }
   }
@@ -298,7 +299,7 @@ export async function ejecutarCicloMonitoreoInteligente(): Promise<CicloMonitore
         velocidadKmh: velocidad,
         ubicacion,
         descripcion: `Exceso de velocidad registrado: ${velocidad} km/h (Límite configurado: ${umbralVelocidad} km/h).`,
-        fechaHora: new Date().toLocaleTimeString(),
+        fechaHora: horaCO(),
       });
     }
 

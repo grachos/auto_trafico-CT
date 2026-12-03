@@ -12,6 +12,7 @@ import { getVehiclesPaginatedDirect } from './report-generator';
 import { getConfiguracion, setConfiguracion, getMySqlPool, esUsuarioAdmin, registrarAuditoriaDB } from './db';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
 import { sqlFiltroMovimiento } from './detenciones';
+import { horaCO } from './hora';
 
 export class TrafficAgent {
   /**
@@ -36,7 +37,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: direct.text,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: direct.actionTaken,
       };
     }
@@ -80,7 +81,7 @@ export class TrafficAgent {
           `• *"Muéstrame los vehículos de Terpel"*\n` +
           `• *"Atiende las alarmas de los carros a tiempo"*\n` +
           `• *"¿Dónde está la placa KNL064?"*`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
       };
     }
 
@@ -184,7 +185,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: respText,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
       };
     }
 
@@ -205,7 +206,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `📈 **Listado de Vehículos con Avance de Ruta >= ${minAvance}%:**\n\n${direct.text}`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: direct.actionTaken,
       };
     }
@@ -234,7 +235,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `${encabezado}\n\n${direct.text}`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: direct.actionTaken,
       };
     }
@@ -258,7 +259,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `⚠️ No hay conexión con ControlT en este momento, así que no atendí ninguna alarma. Intenta de nuevo en unos minutos.`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
 
@@ -268,7 +269,7 @@ export class TrafficAgent {
         if (lote.fallidas.length) detalle = `⚠️ Intenté atender ${lote.fallidas.length} alarmas pero **ControlT no confirmó ninguna**. Revisa la plataforma o intenta de nuevo.`;
         else if (lote.duplicadas.length) detalle = `ℹ️ Las ${lote.duplicadas.length} alarmas candidatas ya están siendo atendidas por otro canal (piloto automático u otro operador).`;
         else if (lote.omitidas.length) detalle = `ℹ️ ${lote.omitidas.length} llamadas de seguimiento cumplían las condiciones, pero el GPS indica que el vehículo está detenido o sin reporte reciente; quedan para el auxiliar de tráfico.`;
-        return { id: `msg-${Date.now()}`, sender: 'agent', text: detalle, timestamp: new Date().toLocaleTimeString() };
+        return { id: `msg-${Date.now()}`, sender: 'agent', text: detalle, timestamp: horaCO() };
       }
 
       const placas = atendidas.map(a => `**${a.placa}** (${a.nroViaje})`).join(', ');
@@ -281,7 +282,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `✅ **Operación completada.**\n\nHe atendido **${atendidas.length} alarmas** de "Llamada de seguimiento" correspondientes a vehículos con Semáforo ETA **A Tiempo**:\n\n• ${placas}\n\nSe registró la novedad *"En ruta sin novedad alguna"* con el comentario *"Cargado en ruta sin novedad at."* en ControlT (Registrado a nombre de: \`${usuario || 'Operador'}\`).${extra}`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: {
           type: 'ATTEND_BATCH',
           summary: `Se atendieron ${atendidas.length} alarmas bajo demanda`,
@@ -306,7 +307,7 @@ export class TrafficAgent {
           r.estado === 'NO_ENCONTRADA' || r.estado === 'SIN_CONEXION' || r.estado === 'DUPLICADA'
             ? `⚠️ ${r.mensaje}`
             : `❌ ControlT no confirmó la atención de la alarma de **${query}**. ${r.mensaje}`;
-        return { id: `msg-${Date.now()}`, sender: 'agent', text: texto, timestamp: new Date().toLocaleTimeString() };
+        return { id: `msg-${Date.now()}`, sender: 'agent', text: texto, timestamp: horaCO() };
       }
 
       const target = r.alarma;
@@ -314,7 +315,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `✅ **Alarma atendida correctamente para ${target.placa}** (Viaje \`${target.nroViaje}\`):\n\n- **Conductor:** ${target.conductor}\n- **Novedad:** \`${target.novedadAplicada}\`\n- **Comentario guardado:** *"${target.comentarioRegistrado}"*\n\nLa alarma ID \`${target.id}\` quedó cerrada en ControlT.`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: {
           type: 'ATTEND_SINGLE',
           summary: `Alarma ${target.id} de placa ${target.placa} atendida`,
@@ -332,7 +333,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `🔍 **Resultado para ${query}:**\n\n${direct.text}`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
           actionTaken: direct.actionTaken,
         };
       }
@@ -349,7 +350,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `⚠️ No tengo datos de viajes actualizados en este momento (ControlT no respondió y no hay una sincronización reciente). Intenta de nuevo en unos minutos.`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
       const m = calcularMetricas(viajes, [], 0);
@@ -362,7 +363,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `📊 **Reporte de Semáforo ETA (${m.totalViajes} viajes activos — ${origenDatos}):**\n\n🟢 **A Tiempo:** ${m.aTiempo} viajes (${pctDe(m.aTiempo)}%)\n🔴 **Tarde (Retrasados):** ${m.tarde} viajes (${pctDe(m.tarde)}%)\n🟡 **Tolerancia:** ${m.tolerancia} viajes (${pctDe(m.tolerancia)}%)\n⚪ **Sin Cálculo:** ${m.sinCalculo} viajes (${pctDe(m.sinCalculo)}%)\n\n📌 **Principales unidades con retraso:**\n${listadoTarde || 'Ninguna en este momento'}\n\n*(Puedes descargar el reporte completo en Excel desde la pestaña de Reportes)*.`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
         actionTaken: {
           type: 'GENERATE_REPORT',
           summary: 'Reporte de Semáforo ETA generado',
@@ -378,7 +379,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `⚠️ No hay conexión con ControlT en este momento, así que no puedo consultar las alarmas activas. Intenta de nuevo en unos minutos.`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
       const m = calcularMetricas([], alarmas, 0);
@@ -389,7 +390,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `⚠️ **Reporte de Alarmas Activas en ControlT:**\n\n- 🔴 **Críticas (${m.alarmasCriticas}):**\n${listadoCriticas || 'Ninguna activa en este momento'}\n\n- 🟠 **Altas (${m.alarmasAltas}):** En su mayoría *Llamadas de seguimiento* gestionables por el agente.\n- 🟢 **Bajas (${m.alarmasBajas})**\n\n¿Deseas que atienda las de prioridad alta o requieres contactar a alguno de los conductores con alerta crítica?`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
       };
     }
 
@@ -403,7 +404,7 @@ export class TrafficAgent {
             id: `msg-${Date.now()}`,
             sender: 'agent',
             text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo un administrador tiene autorización para activar el **Piloto Automático** de sincronización continua.\n\n💡 *Como operador, puedes realizar atenciones manuales en cualquier momento escribiendo:*\n👉 *"Atiende las alarmas pendientes"*`,
-            timestamp: new Date().toLocaleTimeString(),
+            timestamp: horaCO(),
           };
         }
 
@@ -413,7 +414,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `🟢 **Piloto Automático ACTIVADO globalmente en ToCIE.**\n\n• Sincronización continua de flota cada 10 minutos desde Hostinger.\n• Cierre autónomo de llamadas de seguimiento para viajes *A Tiempo*.\n• Monitoreo activo de eventos críticos (fuera de ruta, zona prohibida y exceso de velocidad) con alerta a Telegram.`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
 
@@ -423,7 +424,7 @@ export class TrafficAgent {
             id: `msg-${Date.now()}`,
             sender: 'agent',
             text: `🔒 **Acceso Denegado — Función Exclusiva de Administrador**\n\nSolo un administrador tiene autorización para pausar el **Piloto Automático**.`,
-            timestamp: new Date().toLocaleTimeString(),
+            timestamp: horaCO(),
           };
         }
 
@@ -433,7 +434,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `⏸️ **Piloto Automático cambiado a modo MANUAL.**\n\nSe ha pausado la atención automática desatendida. Los operadores deben atender las alarmas manualmente. El monitoreo de alertas críticas continúa activo.`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
 
@@ -442,7 +443,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `📈 **Estado del Piloto Automático ToCIE:**\n\n• **Modo actual:** **${estado}**\n• **Monitoreo de seguridad:** Activo 24/7\n• **Control:** Exclusivo de administradores\n\n${isAdmin ? 'Puedes decirme *"activa el piloto automático"* o *"desactiva el piloto automático"* para alternar el modo.' : '💡 *Para atender alarmas manualmente, escribe:* *"Atiende las alarmas pendientes"*'}`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
       };
     }
 
@@ -452,7 +453,7 @@ export class TrafficAgent {
         id: `msg-${Date.now()}`,
         sender: 'agent',
         text: `⏱️ **Programación de Atención Automática:**\n\nPuedes activar el interruptor de **"Piloto Automático"** en la barra superior del Dashboard o decirme *"activa el piloto"* para que el sistema revise la cola de ControlT y atienda las llamadas de seguimiento cada 10 minutos de forma autónoma desde Hostinger.`,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: horaCO(),
       };
     }
 
@@ -464,7 +465,7 @@ export class TrafficAgent {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: `🔍 **Vehículos encontrados para "${userInput}":**\n\n${direct.text}`,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
           actionTaken: direct.actionTaken,
         };
       }
@@ -475,7 +476,7 @@ export class TrafficAgent {
       id: `msg-${Date.now()}`,
       sender: 'agent',
       text: `👋 Hola. Soy el **Copiloto ToCIE** de la Torre de Control Inteligente Elogia. Puedo realizar consultas y acciones en ControlT en lenguaje natural.\n\nPuedes pedirme:\n1. 🔢 *"¿Cuántos vehículos van andando y van a tiempo?"*\n2. 📈 *"Muéstrame el listado de vehículos con avance >= 50%"*\n3. 🛑 *"¿Cuántos vehículos quietos?"*\n4. 🚚 *"¿Qué carros van en movimiento?"*\n5. 🤖 *"Atiende las alarmas de los viajes a tiempo"*\n6. 📊 *"Dame el reporte del semáforo ETA"*\n7. 📋 *"Escribe /comandos para ver todas las acciones"*`,
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: horaCO(),
     };
   }
 }

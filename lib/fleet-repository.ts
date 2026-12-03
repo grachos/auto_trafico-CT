@@ -11,6 +11,7 @@
  *  - Acciones:  atención individual y en lote directamente contra ControlT, con auditoría real.
  */
 
+import { fechaHoraCO } from './hora';
 import { controltClient, isAttendSuccess, isDuplicateAttend } from './controlt-service';
 import { getMySqlPool, registrarAuditoriaDB } from './db';
 import type { Alarma, PrioridadAlarma, ResumenMetricas, SemaforoETA, Viaje } from '@/types';
@@ -184,7 +185,12 @@ export function mapAlarmaControlT(a: any): Alarma {
     conductor: String(a.driver_name || a.driverName || 'Sin conductor'),
     telefono: String(a.driver_phone || a.driverPhone || ''),
     cliente: String(a.company_customer_name || a.customerName || a.client || 'General'),
-    fechaHora: String(a.create_on || a.alarm_date || a.alarmDate || ''),
+    // ControlT entrega la fecha en UTC («MM/DD/YYYYTHH:mm:ss»): se muestra en hora de Colombia
+    fechaHora: (() => {
+      const crudo = a.create_on || a.alarm_date || a.alarmDate || '';
+      const f = parseFechaControlT(crudo);
+      return f ? fechaHoraCO(f) : String(crudo);
+    })(),
     ubicacion: String(a.address || a.current_address_location || a.currentLocation || 'En ruta'),
     velocidadKmh: Number(a.speed || 0),
     semaforoETA: semaforoDesdeControlT(a),
@@ -476,7 +482,7 @@ export async function obtenerHistorial(limite: number = 30): Promise<HistorialIt
   try {
     const [rows]: any = await p.execute(
       `SELECT id, alarma_id, nro_viaje, placa, novedad_aplicada, comentario, canal_origen, usuario_origen, exitoso,
-              DATE_FORMAT(fecha_registro, '%Y-%m-%d %H:%i') AS fecha
+              DATE_FORMAT(CONVERT_TZ(fecha_registro, @@session.time_zone, '-05:00'), '%Y-%m-%d %H:%i') AS fecha
        FROM atenciones_auditoria
        ORDER BY fecha_registro DESC
        LIMIT ${lim}`

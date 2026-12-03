@@ -11,6 +11,7 @@ import {
 import { getMySqlPool, registrarAuditoriaDB } from './db';
 import { ChatMessage } from '@/types';
 import { cleanAndFormatAIText } from './format-utils';
+import { horaCO } from './hora';
 
 export { cleanAndFormatAIText };
 
@@ -821,7 +822,7 @@ export class AIService {
               id: `msg-${Date.now()}`,
               sender: 'agent',
               text: cleanAndFormatAIText(finalChoice.message.content),
-              timestamp: new Date().toLocaleTimeString(),
+              timestamp: horaCO(),
               actionTaken: lastActionTaken,
             };
           }
@@ -834,7 +835,7 @@ export class AIService {
           id: `msg-${Date.now()}`,
           sender: 'agent',
           text: cleanAndFormatAIText(message.content),
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: horaCO(),
         };
       }
 

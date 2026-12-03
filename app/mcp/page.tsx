@@ -369,7 +369,7 @@ export default function McpManagementPage() {
                     </div>
                     <div className="flex items-center gap-1.5 text-xs text-stone-500 mt-2">
                       <Clock className="w-3.5 h-3.5 text-amber-700" />
-                      <span>Vence a las: {new Date(ticketExpiresAt || '').toLocaleTimeString()} (Válido 15 minutos)</span>
+                      <span>Vence a las: {new Date(ticketExpiresAt || '').toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' })} (Válido 15 minutos)</span>
                     </div>
                   </div>
 
@@ -504,11 +504,11 @@ export default function McpManagementPage() {
                         </td>
 
                         <td className="py-3 px-3 text-stone-600">
-                          {new Date(conn.createdAt).toLocaleDateString()} {new Date(conn.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          {new Date(conn.createdAt).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })} {new Date(conn.createdAt).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}
                         </td>
 
                         <td className="py-3 px-3 text-stone-600">
-                          {new Date(conn.lastUsedAt).toLocaleDateString()} {new Date(conn.lastUsedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          {new Date(conn.lastUsedAt).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })} {new Date(conn.lastUsedAt).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}
                         </td>
 
                         <td className="py-3 px-3 text-center">
