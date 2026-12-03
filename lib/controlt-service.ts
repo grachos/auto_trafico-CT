@@ -428,6 +428,21 @@ export class ControlTApiClient {
     const claimId = reclamo.claimId;
 
     try {
+      // Paso 1 (igual que la pantalla de ControlT): poner la alarma «en proceso» a nombre de quien atiende.
+      // Sin este paso ControlT responde 200 al guardar la novedad pero no la registra.
+      const enProceso = await this.marcarAlarmaEnProceso(alarmKey, params.username);
+      if (!enProceso.ok) {
+        await finalizarAtencionAlarma(alarmKey, claimId, false);
+        return {
+          success: false,
+          status: 'error',
+          httpStatus: enProceso.httpStatus,
+          error: `ControlT no permitió tomar la alarma (ChangeStatusInProcessAlarm): ${enProceso.detalle}`,
+        };
+      }
+      headers = (await this.getHeaders(params.username)) || headers;
+
+      // Paso 2: guardar la novedad
       const url = `${apiBase}/Alarms/attend/Save/Novelty`;
       let res = await fetch(url, {
         method: 'POST',
@@ -483,6 +498,46 @@ export class ControlTApiClient {
       console.error('[ControlT] Error en attendAlarm:', err.message);
       await finalizarAtencionAlarma(alarmKey, claimId, false);
       return null;
+    }
+  }
+
+  /**
+   * Pone la alarma «en proceso» (la toma) a nombre del usuario: POST /Alarms/attend/ChangeStatusInProcessAlarm/{id}.
+   * Es lo que hace la pantalla de ControlT al abrir una alarma, antes de guardar la novedad.
+   */
+  public async marcarAlarmaEnProceso(
+    idMonitoringOrderAlarm: string,
+    username?: string
+  ): Promise<{ ok: boolean; httpStatus?: number; detalle: string }> {
+    let headers = await this.getHeaders(username);
+    if (!headers) return { ok: false, detalle: 'sin sesión en ControlT' };
+    const url = `${this.getApiBaseUrl()}/Alarms/attend/ChangeStatusInProcessAlarm/${encodeURIComponent(idMonitoringOrderAlarm)}`;
+    try {
+      let res = await fetch(url, { method: 'POST', headers, cache: 'no-store' });
+      if (res.status === 401) {
+        if (username) this.userTokenCache.delete(username.trim().toLowerCase());
+        else {
+          tokenCache.token = null;
+          tokenCache.expiresAt = null;
+        }
+        headers = await this.getHeaders(username);
+        if (!headers) return { ok: false, detalle: 'sin sesión en ControlT' };
+        res = await fetch(url, { method: 'POST', headers, cache: 'no-store' });
+      }
+      const texto = await res.text().catch(() => '');
+      let json: any = null;
+      try {
+        json = texto ? JSON.parse(texto) : null;
+      } catch {
+        json = null;
+      }
+      const errores = Array.isArray(json?.errors) && json.errors.length ? json.errors.join('; ') : '';
+      if (!res.ok || json?.success === false || errores) {
+        return { ok: false, httpStatus: res.status, detalle: errores || json?.message || texto.slice(0, 200) || `HTTP ${res.status}` };
+      }
+      return { ok: true, httpStatus: res.status, detalle: 'ok' };
+    } catch (err: any) {
+      return { ok: false, detalle: err.message };
     }
   }
 
